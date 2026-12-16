@@ -1,5 +1,6 @@
-import { pgTable, text, integer, bigint, boolean, jsonb, index, serial } from 'drizzle-orm/pg-core'
+import { pgTable, text, integer, bigint, boolean, jsonb, index, serial, real } from 'drizzle-orm/pg-core'
 import type { Analysis, Verdict } from '../src/lib/freight'
+import type { ExtractedFields, TgClass } from '../src/server/classifier'
 
 const millis = (name: string) => bigint(name, { mode: 'number' })
 
@@ -7,6 +8,16 @@ export const sources = pgTable('sources', {
   id: text().primaryKey(), name: text().notNull(), enabled: boolean().notNull().default(false),
   checked: millis('checked'), due: millis('due').notNull().default(0),
   error: text().notNull().default(''), count: integer().notNull().default(0),
+  // Channel catalogue metadata from kashfe_bar/data/channels.xlsx
+  section: text().notNull().default(''), category: text().notNull().default(''),
+  language: text().notNull().default(''), declaredType: text('declared_type').notNull().default(''),
+  note: text().notNull().default(''),
+  // Telegram web collector state (resumable update/backfill cursors)
+  subscribers: integer(),
+  hiMark: millis('hi_mark'), loMark: millis('lo_mark'),
+  backfillDone: boolean('backfill_done').notNull().default(false),
+  posts: integer().notNull().default(0), demand: integer().notNull().default(0),
+  lastPost: millis('last_post'),
 })
 
 export const messages = pgTable('messages', {
@@ -15,6 +26,18 @@ export const messages = pgTable('messages', {
   saved: boolean().notNull().default(false), verdict: text().$type<Verdict>(),
   reviewed: millis('reviewed'), note: text().notNull().default(''),
 }, table => [index('publication_idx').on(table.published)])
+
+export const telegramPosts = pgTable('telegram_posts', {
+  id: text().primaryKey(), source: text().notNull(), msgId: integer('msg_id').notNull(),
+  published: millis('published').notNull(), date: text().notNull(), text: text().notNull(),
+  mediaType: text('media_type').notNull().default('text'),
+  media: jsonb().$type<string[]>().notNull(), links: jsonb().$type<string[]>().notNull(),
+  hashtags: jsonb().$type<string[]>().notNull(),
+  views: integer(), forwards: integer(), replies: integer(), author: text(), forwardedFrom: text('forwarded_from'),
+  replyTo: integer('reply_to'), edited: boolean().notNull().default(false), url: text().notNull(),
+  klass: text().$type<TgClass>(), confidence: real(), fields: jsonb().$type<ExtractedFields | null>(),
+  ingested: boolean().notNull().default(false), fetched: millis('fetched').notNull(),
+}, table => [index('telegram_posts_source_idx').on(table.source, table.published)])
 
 export const events = pgTable('freight_events', {
   id: serial().primaryKey(), message: text().notNull(), at: millis('at').notNull(),

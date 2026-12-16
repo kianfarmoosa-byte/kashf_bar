@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { isValidJalaaliDate, toGregorian } from 'jalaali-js'
-import { day, hour, normalize, type Analysis, type Freight, type RecordItem, type Source } from '../lib/freight'
+import { day, hour, normalize, type Analysis, type ExtractedSummary, type Freight, type RecordItem, type Source } from '../lib/freight'
+import { classifyRules } from './classifier'
 import { cargo, places } from './lexicon'
 
 export const hash = (text: string) => createHash('sha256').update(text).digest('hex').slice(0, 32)
@@ -60,50 +61,66 @@ function deadline(text: string, published: number, international: boolean) {
 }
 
 export function analyze(raw: string, published: number, news = false): Analysis {
+  const rules = news ? null : classifyRules(raw)
   const text = normalize(raw)
   const matches = findPlaces(text)
   const stops = matches.filter((place, index) => matches.findIndex(other => other.name === place.name) === index)
   const detailed = stops.filter(place => !places.slice(105).some(country => country[1] === place.name && stops.some(other => other !== place && other.country === place.country)))
   const from = detailed.find(place => /(?:مبدا|بارگیری از|از|from)\s*[:：-]?\s*$/.test(text.slice(0, place.index))) || detailed[0]
   const to = detailed.find(place => place !== from && /(?:مقصد|به|تخلیه|to)\s*[:：-]?\s*$/.test(text.slice(0, place.index))) || detailed.find(place => place !== from)
-  const origin = from?.name || ''; const destination = to?.name || ''
-  const iran = stops.some(place => place.country === 'IR')
+  const fields = rules?.fields || null
+  const origin = from?.name || fields?.originText || ''; const destination = to?.name || fields?.destinationText || ''
+  const iran = stops.some(place => place.country === 'IR') || fields?.originCountry === 'IR' || fields?.destinationCountry === 'IR'
   const transit = /ترانزیت از ایران|از طریق ایران|via iran/.test(text)
-  const relevant = iran && (from?.country === 'IR' || to?.country === 'IR' || transit)
-  const international = stops.some(place => place.country !== 'IR')
-  const scope = !relevant || !to ? 'unknown' : international ? 'international' : 'domestic'
-  const vehicle = findTrucks(text)[0]?.name || ''
-  const product = findGoods(text)[0]?.name || ''
+  const relevant = (iran && (from?.country === 'IR' || to?.country === 'IR' || transit)) || Boolean(fields && (fields.originCountry === 'IR' || fields.destinationCountry === 'IR'))
+  const international = stops.some(place => place.country !== 'IR') || Boolean(fields?.international)
+  const scope = !relevant || !destination ? 'unknown' : international ? 'international' : 'domestic'
+  const vehicle = findTrucks(text)[0]?.name || fields?.vehicleType || ''
+  const product = findGoods(text)[0]?.name || fields?.commodityText || ''
   const quantity = text.match(/(?<![\d.])(\d{1,5}(?:[٫.]\d+)?)\s*(تن(?:ی)?(?![\p{L}])|کیلو(?:گرم)?|tons?\b|kg\b|tonnes?\b)/u)
-  const weight = quantity ? `${quantity[1]} ${/کیلو|kg/.test(quantity[2]) ? 'کیلوگرم' : 'تن'}` : ''
-  const phone = text.match(/(?:\+?98|0)[ -]?9(?:[ -]?\d){9}(?!\d)/)?.[0].replace(/[ -]/g, '').replace(/^\+?98/, '0') || ''
+  const weight = quantity ? `${quantity[1]} ${/کیلو|kg/.test(quantity[2]) ? 'کیلوگرم' : 'تن'}` : fields?.quantityT != null ? `${fields.quantityT} تن` : ''
+  const phone = text.match(/(?:\+?98|0)[ -]?9(?:[ -]?\d){9}(?!\d)/)?.[0].replace(/[ -]/g, '').replace(/^\+?98/, '0') || fields?.phones[0] || ''
   const closed = /لغو شد|منتفی|بار ?گیری شد|بار رفت|اعلام وصول|بار بسته|تکمیل شد|ماشین گرفت|پیدا شد|رزرو شد|بار نداریم|حمل شد|کنسل|تامین شد|نیاز ندار|نیازی نیست|بار برداشته شد|انجام شد|cancelled|load taken|booked/.test(text)
   const supply = /دنبال بار|بار می ?خوا|بار لازم|بار خواهان|جویای بار|بار نیاز دار|(?:تریلی|کامیون|خاور|نیسان|ماشین|وانت|راننده|کفی|چادری).{0,12}(?:خالی|اماده بارگیری|اماده حمل)|خالی هست|اعلام امادگی|خدمات حمل|حمل بار شما|looking for (?:a )?load|empty truck/.test(text)
   const direct = /اعلام بار|بار (?:دار|موجود|اماده|فوری)|نیازمند|نیاز به|نیاز داریم|می ?خواهیم|می ?خوام|لازم داریم|درخواست (?:حمل|ماشین)|حمل فوری|بارگیری|کرایه|truck needed|need (?:a )?truck|load available|freight request|مطلوب شاحنة/.test(text)
+  const rulesDemand = rules?.klass === 'DEMAND_SHIPPER' || rules?.klass === 'DEMAND_BROKER'
+  const rulesSupply = rules?.klass === 'SUPPLY_OR_OTHER'
+  const demand = direct || rulesDemand
   const unclear = detailed.length > 2 && !transit
   const { expires, hardDeadline, ambiguous } = deadline(text, published, international)
-  const evidence = Boolean(direct || (vehicle && (weight || product) && to))
+  const evidence = Boolean(demand || (vehicle && (weight || product) && destination))
   const commercial = /استخدام|فروش (?:تریلی|کامیون|خاور)|بیمه باربری|تبلیغات|دانلود اپلیکیشن|مناقصه|مزایده/.test(text)
-  const score = Math.min(100, (direct ? 30 : 0) + (scope !== 'unknown' ? 25 : 0) + (vehicle ? 12 : 0) + (weight ? 10 : 0) + (product ? 10 : 0) + (phone ? 8 : 0) + (hardDeadline ? 5 : 0))
+  const score = Math.min(100, (demand ? 30 : 0) + (scope !== 'unknown' ? 25 : 0) + (vehicle ? 12 : 0) + (weight ? 10 : 0) + (product ? 10 : 0) + (phone ? 8 : 0) + (hardDeadline ? 5 : 0))
   const reasons: string[] = []
   let status: Analysis['status'] = 'review'
   if (news) { status = 'signal'; reasons.push('خبر اقتصادی نشانهٔ بازار است، نه سفارش حمل.') }
   else if (closed) { status = 'closed'; reasons.push('عبارت لغو یا اتمام بار یافت شد.') }
-  else if (supply || commercial || (!iran && stops.length >= 2 && !transit) || (!evidence && !vehicle && !weight)) {
-    status = 'other'; reasons.push(supply ? 'نشانهٔ ناوگان خالی یا بارخواهی راننده' : commercial ? 'آگهی تجاری یا مناقصه' : 'درخواست حمل مرتبط با ایران احراز نشد.')
+  else if (supply || rulesSupply || commercial || (!iran && stops.length >= 2 && !transit) || (!evidence && !vehicle && !weight)) {
+    status = 'other'; reasons.push(supply || rulesSupply ? 'نشانهٔ ناوگان خالی یا بارخواهی راننده' : commercial ? 'آگهی تجاری یا مناقصه' : 'درخواست حمل مرتبط با ایران احراز نشد.')
+    if (rulesSupply && !supply) reasons.push('قواعد کشف بار: پیام درخواست حمل نیست (عرضه یا محتوای دیگر).')
   } else {
     if (scope === 'unknown') reasons.push('مسیر مرتبط با ایران کامل نیست.')
     if (unclear) reasons.push('چند مسیر احتمالی در یک پیام وجود دارد.')
     if (ambiguous) reasons.push('تاریخ یا ساعت بارگیری نیاز به بررسی دارد.')
     if (direct) reasons.push('عبارت درخواست حمل یا اعلام بار در متن وجود دارد.')
+    if (rulesDemand && !direct) reasons.push('قواعد کشف بار: تقاضای صاحب بار یا واسطه تشخیص داده شد.')
     if (vehicle) reasons.push(`ناوگان درخواستی: ${vehicle}`)
     if (weight) reasons.push(`وزن اعلامی: ${weight}`)
     if (evidence && scope !== 'unknown' && !unclear && !ambiguous && score >= 65 && (vehicle || product || weight)) status = 'active'
     else reasons.push('پیش از اقدام، جزئیات را با منبع بررسی کنید.')
     reasons.push(hardDeadline ? 'مهلت از تاریخ یا ساعت متن استخراج شد.' : 'مهلت برآوردی است؛ زمان قطعی در متن نیست.')
   }
-  const fingerprint = hash(phone && to && (vehicle || product) ? [origin, destination, product, weight, vehicle, phone].join('|') : text.replace(/https?:\/\/\S+|@\w+/g, '').trim())
-  return { origin, destination, product, weight, vehicle, phone, status, reasons, scope, expires, hardDeadline, fingerprint, score: ['other','signal','closed'].includes(status) ? 0 : score }
+  const fingerprint = hash(phone && destination && (vehicle || product) ? [origin, destination, product, weight, vehicle, phone].join('|') : text.replace(/https?:\/\/\S+|@\w+/g, '').trim())
+  const extracted: ExtractedSummary | undefined = fields ? {
+    origin: fields.origin, originText: fields.originText, originCountry: fields.originCountry,
+    destination: fields.destination, destinationText: fields.destinationText, destinationCountry: fields.destinationCountry,
+    commodity: fields.commodity, commodityText: fields.commodityText, quantityT: fields.quantityT,
+    containers: fields.containers, mode: fields.mode, incoterm: fields.incoterm, hsCode: fields.hsCode,
+    phones: fields.phones, international: fields.international, internationalReason: fields.internationalReason,
+    issuerName: fields.issuerName,
+  } : undefined
+  return { origin, destination, product, weight, vehicle, phone, status, reasons, scope, expires, hardDeadline, fingerprint, score: ['other','signal','closed'].includes(status) ? 0 : score,
+    klass: rules?.klass ?? undefined, classConfidence: rules?.confidence ?? undefined, extracted }
 }
 
 export function consolidate(rows: RecordItem[], sources: Source[], now: number): Freight[] {

@@ -1,0 +1,14 @@
+# Local Netlify folder
+.netlify
+
+# Dependencies and build output
+node_modules
+dist
+.tanstack
+.vite
+
+# Local environment and logs
+.env
+.env.*
+*.log
+.DS_Store

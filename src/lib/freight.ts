@@ -3,13 +3,23 @@ export const day = 24 * hour
 export const stateLabels = { active: 'فعال', review: 'نیاز به بررسی', closed: 'بسته', expired: 'منقضی', signal: 'نشانه بازار', other: 'غیرتقاضا' }
 export type State = keyof typeof stateLabels
 export type Verdict = 'active' | 'closed' | 'other' | 'review' | null
+export type TgClass = 'DEMAND_SHIPPER' | 'DEMAND_BROKER' | 'SUPPLY_OR_OTHER' | 'NON_FA'
+export type ExtractedSummary = {
+  origin: string; originText: string; originCountry: string; destination: string; destinationText: string; destinationCountry: string
+  commodity: string; commodityText: string; quantityT: number | null; containers: number | null; mode: string; incoterm: string
+  hsCode: string; phones: string[]; international: boolean; internationalReason: string; issuerName: string
+}
 export type Analysis = {
   origin: string; destination: string; scope: 'domestic' | 'international' | 'unknown'
   product: string; weight: string; vehicle: string; phone: string; score: number
   status: State; reasons: string[]; expires: number; fingerprint: string; hardDeadline: boolean
+  klass?: TgClass; classConfidence?: number; extracted?: ExtractedSummary
 }
 export type Source = {
   id: string; name: string; enabled: boolean; checked: number | null; error: string; count: number
+  section?: string; category?: string; language?: string; declaredType?: string; note?: string
+  subscribers?: number | null; hiMark?: number | null; loMark?: number | null; backfillDone?: boolean
+  posts?: number; demand?: number; lastPost?: number | null
 }
 export type RecordItem = {
   id: string; source: string; text: string; url: string; published: number; analysis: Analysis

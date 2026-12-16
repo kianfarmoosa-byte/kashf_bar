@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { db } from '../../db/index'
 import { events, messages, sources } from '../../db/schema'
 import { day } from '../lib/freight'
+import { channelInfo } from '../server/channels'
 import { channelId, ingest, InputError, snapshot, synchronize } from '../server/monitor'
 import { hash } from '../server/detection'
 import { secondOpinion } from '../server/assistant'
@@ -27,7 +28,9 @@ async function perform(body: z.infer<typeof command>) {
     case 'sync': return synchronize(body.id)
     case 'enable': {
       if (channelId.test(body.id) && body.enabled && !body.permission) throw new InputError('مجوز پایش کانال لازم است.')
-      await db.insert(sources).values({ id: body.id, name: '@' + body.id.slice(3), enabled: body.enabled }).onConflictDoUpdate({ target: sources.id, set: { enabled: body.enabled, due: 0 } })
+      const username = body.id.slice(3)
+      const info = channelInfo(username)
+      await db.insert(sources).values({ id: body.id, name: info?.name || '@' + username, enabled: body.enabled, section: info?.section || '', category: info?.category || '', language: info?.language || '', declaredType: info?.declaredType || '', note: info?.note || '' }).onConflictDoUpdate({ target: sources.id, set: { enabled: body.enabled, due: 0 } })
       return body.enabled ? synchronize(body.id) : { disabled: true }
     }
     case 'manual':
