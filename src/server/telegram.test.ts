@@ -1,8 +1,13 @@
-import { describe, expect, it } from 'vitest'
-import { catalog, sections } from './channels'
-import { classifyRules, extractFields, withoutFleetLines, withoutPromoLines } from './classifier'
-import { analyze } from './detection'
-import { noPreviewReason, parseCount, parsePreview } from './telegram'
+import { describe, expect, it } from "vitest";
+import { catalog, sections } from "./channels";
+import {
+  classifyRules,
+  extractFields,
+  withoutFleetLines,
+  withoutPromoLines,
+} from "./classifier";
+import { analyze } from "./detection";
+import { noPreviewReason, parseCount, parsePreview } from "./telegram";
 
 const html = `<html><body><div class="tgme_channel_info"><div class="tgme_channel_info_header_title"><span>اعلام بار</span></div>
     <div class="tgme_channel_info_counter"><span class="counter_value">12.3K</span><span class="counter_type">subscribers</span></div></div>
@@ -22,136 +27,204 @@ const html = `<html><body><div class="tgme_channel_info"><div class="tgme_channe
     </div>
     <div class="tgme_widget_message js-widget_message" data-post="x/12"><div class="tgme_widget_message_poll"><div class="tgme_widget_message_poll_question">نرخ؟</div>
       <div class="tgme_widget_message_poll_option_text">بالا</div></div><a class="tgme_widget_message_date"><time datetime="2026-12-01T10:00:00Z"></time></a></div>
-    </section></body></html>`
+    </section></body></html>`;
 
-describe('Telegram web preview parser (ported from kashfe_bar)', () => {
-  it('reads info, cursor and posts like tg_parse_preview', () => {
-    const parsed = parsePreview(html, 'x')
-    expect(parsed.info.title).toBe('اعلام بار')
-    expect(parsed.info.subscribers).toBe(12300)
-    expect(parsed.before).toBe(10)
-    const posts = new Map(parsed.posts.map(post => [post.msgId, post]))
-    expect([...posts.keys()].sort((a, b) => a - b)).toEqual([10, 11, 12])
-    expect(posts.get(10)!.mediaType).toBe('service')
-    const post = posts.get(11)!
-    expect(post.text.startsWith('بار داریم ۲۴ تن\nاز تبریز به اربیل')).toBe(true)
-    expect(post.text).not.toContain('متن پاسخ')
-    expect(post.text).toContain('🚚')
-    expect(post.links).toEqual(['https://bar.example/1'])
-    expect(post.hashtags).toEqual(['#بار'])
-    expect(post.replyTo).toBe(9)
-    expect(post.views).toBe(1200)
-    expect(post.edited).toBe(true)
-    expect(post.author).toBe('علی')
-    expect(post.date).toBe('2026-12-01 09:30:00')
-    expect(post.forwardedFrom).toContain('Other')
-    expect(post.mediaType).toContain('document')
-    expect(post.mediaType).toContain('photo')
-    expect(post.media.some(item => item.includes('a.jpg'))).toBe(true)
-    expect(post.media.some(item => item.includes('price.pdf'))).toBe(true)
-    expect(posts.get(12)!.mediaType).toBe('poll')
-    expect(posts.get(12)!.media[0]).toContain('نرخ؟')
-  })
+describe("Telegram web preview parser (ported from kashfe_bar)", () => {
+  it("reads info, cursor and posts like tg_parse_preview", () => {
+    const parsed = parsePreview(html, "x");
+    expect(parsed.info.title).toBe("اعلام بار");
+    expect(parsed.info.subscribers).toBe(12300);
+    expect(parsed.before).toBe(10);
+    const posts = new Map(parsed.posts.map((post) => [post.msgId, post]));
+    expect([...posts.keys()].sort((a, b) => a - b)).toEqual([10, 11, 12]);
+    expect(posts.get(10)!.mediaType).toBe("service");
+    const post = posts.get(11)!;
+    expect(post.text.startsWith("بار داریم ۲۴ تن\nاز تبریز به اربیل")).toBe(
+      true,
+    );
+    expect(post.text).not.toContain("متن پاسخ");
+    expect(post.text).toContain("🚚");
+    expect(post.links).toEqual(["https://bar.example/1"]);
+    expect(post.hashtags).toEqual(["#بار"]);
+    expect(post.replyTo).toBe(9);
+    expect(post.views).toBe(1200);
+    expect(post.edited).toBe(true);
+    expect(post.author).toBe("علی");
+    expect(post.date).toBe("2026-12-01 09:30:00");
+    expect(post.forwardedFrom).toContain("Other");
+    expect(post.mediaType).toContain("document");
+    expect(post.mediaType).toContain("photo");
+    expect(post.media.some((item) => item.includes("a.jpg"))).toBe(true);
+    expect(post.media.some((item) => item.includes("price.pdf"))).toBe(true);
+    expect(posts.get(12)!.mediaType).toBe("poll");
+    expect(posts.get(12)!.media[0]).toContain("نرخ؟");
+  });
 
-  it('counts K/M and group pages without history', () => {
-    expect(parseCount('1.2K')).toBe(1200)
-    expect(parseCount('12 345 members')).toBe(12345)
-    expect(parseCount('3.4M')).toBe(3400000)
-    const group = parsePreview('<div class="tgme_page"><div class="tgme_page_title"><span>گروه بار</span></div><div class="tgme_page_extra">1 234 members, 56 online</div></div>', 'groupbar')
-    expect(noPreviewReason(group)).toContain('گروه')
-  })
-})
+  it("counts K/M and group pages without history", () => {
+    expect(parseCount("1.2K")).toBe(1200);
+    expect(parseCount("12 345 members")).toBe(12345);
+    expect(parseCount("3.4M")).toBe(3400000);
+    const group = parsePreview(
+      '<div class="tgme_page"><div class="tgme_page_title"><span>گروه بار</span></div><div class="tgme_page_extra">1 234 members, 56 online</div></div>',
+      "groupbar",
+    );
+    expect(noPreviewReason(group)).toContain("گروه");
+  });
+});
 
-describe('Rule classifier and extractor (kashfe_bar classify/extract/normalize)', () => {
-  it('classifies the repository fixture posts', () => {
-    const demand = classifyRules('نیازمند حمل ۵۰۰ تن گرانول پلی اتیلن از بندرعباس به مرسین، حمل دریایی FOB. تماس ۰۹۱۲۳۴۵۶۷۸۹')
-    expect(demand.klass).toBe('DEMAND_SHIPPER')
-    expect(demand.fields?.origin).toBe('bandar_abbas')
-    expect(demand.fields?.destination).toBe('mersin')
-    expect(demand.fields?.quantityT).toBe(500)
-    expect(demand.fields?.mode).toBe('sea')
-    expect(demand.fields?.incoterm).toBe('FOB')
-    expect(demand.fields?.international).toBe(true)
-    expect(demand.fields?.phones).toContain('09123456789')
-    const supply = classifyRules('کامیون یخچالی آماده بارگیری از تهران به اربیل، پذیرش بار با بهترین نرخ. ۰۹۳۵۱۱۱۲۲۳۳')
-    expect(supply.klass).toBe('SUPPLY_OR_OTHER')
-    const area = classifyRules('بار داریم ۲۴ تن کاشی از تبریز به اربیل، تریلی کفی. فوری فوری. ۰۹۰۱۲۲۲۳۳۴۴')
-    expect(area.klass).toBe('DEMAND_SHIPPER')
-    expect(area.fields?.origin).toBe('tabriz')
-    expect(area.fields?.destination).toBe('erbil')
-    expect(classifyRules('Truck needed from Chicago to Dallas, reefer, call 555-0100').klass).toBe('NON_FA')
-  })
+describe("Rule classifier and extractor (kashfe_bar classify/extract/normalize)", () => {
+  it("classifies the repository fixture posts", () => {
+    const demand = classifyRules(
+      "نیازمند حمل ۵۰۰ تن گرانول پلی اتیلن از بندرعباس به مرسین، حمل دریایی FOB. تماس ۰۹۱۲۳۴۵۶۷۸۹",
+    );
+    expect(demand.klass).toBe("DEMAND_SHIPPER");
+    expect(demand.fields?.origin).toBe("bandar_abbas");
+    expect(demand.fields?.destination).toBe("mersin");
+    expect(demand.fields?.quantityT).toBe(500);
+    expect(demand.fields?.mode).toBe("sea");
+    expect(demand.fields?.incoterm).toBe("FOB");
+    expect(demand.fields?.international).toBe(true);
+    expect(demand.fields?.phones).toContain("09123456789");
+    const supply = classifyRules(
+      "کامیون یخچالی آماده بارگیری از تهران به اربیل، پذیرش بار با بهترین نرخ. ۰۹۳۵۱۱۱۲۲۳۳",
+    );
+    expect(supply.klass).toBe("SUPPLY_OR_OTHER");
+    const area = classifyRules(
+      "بار داریم ۲۴ تن کاشی از تبریز به اربیل، تریلی کفی. فوری فوری. ۰۹۰۱۲۲۲۳۳۴۴",
+    );
+    expect(area.klass).toBe("DEMAND_SHIPPER");
+    expect(area.fields?.origin).toBe("tabriz");
+    expect(area.fields?.destination).toBe("erbil");
+    expect(
+      classifyRules(
+        "Truck needed from Chicago to Dallas, reefer, call 555-0100",
+      ).klass,
+    ).toBe("NON_FA");
+  });
 
-  it('applies the repository international rules and fleet catalogue rule', () => {
-    expect(extractFields('از: مشهد(خراسان رضوی)\nبه: بندرعباس(هرمزگان)\nناوگان: تریلی (کفی 12.20 , ترانزیت چادری 12.20 , تیغه کانتینر بر , خودرو بر)\n , تک (مسقف , کفی)\nبار: ندارد | تناژ: 25').international).toBe(false)
-    expect(extractFields('ترانزیت محموله از بندرعباس به مقصد گمرک بازرگان').international).toBe(true)
-    expect(extractFields('از دلیجان به سلفچگان بار کانتینر سایز 40 فوت خالی').international).toBe(false)
-    expect(extractFields('از تهران به بندرعباس | بار: کانتینر 40 فوت').international).toBe(true)
-    expect(extractFields('تهران ← بازرگان بارگیر: وانت').international).toBe(true)
-    expect(extractFields('از مبدا: استان آذربایجان شرقی - بستان آباد به مقصد: استان آذربایجان شرقی - تبریز').international).toBe(false)
-    expect(withoutFleetLines('ناوگان: تریلی (ترانزیت چادری)')).not.toContain('ترانزیت')
-  })
+  it("applies the repository international rules and fleet catalogue rule", () => {
+    expect(
+      extractFields(
+        "از: مشهد(خراسان رضوی)\nبه: بندرعباس(هرمزگان)\nناوگان: تریلی (کفی 12.20 , ترانزیت چادری 12.20 , تیغه کانتینر بر , خودرو بر)\n , تک (مسقف , کفی)\nبار: ندارد | تناژ: 25",
+      ).international,
+    ).toBe(false);
+    expect(
+      extractFields("ترانزیت محموله از بندرعباس به مقصد گمرک بازرگان")
+        .international,
+    ).toBe(true);
+    expect(
+      extractFields("از دلیجان به سلفچگان بار کانتینر سایز 40 فوت خالی")
+        .international,
+    ).toBe(false);
+    expect(
+      extractFields("از تهران به بندرعباس | بار: کانتینر 40 فوت").international,
+    ).toBe(true);
+    expect(extractFields("تهران ← بازرگان بارگیر: وانت").international).toBe(
+      true,
+    );
+    expect(
+      extractFields(
+        "از مبدا: استان آذربایجان شرقی - بستان آباد به مقصد: استان آذربایجان شرقی - تبریز",
+      ).international,
+    ).toBe(false);
+    expect(withoutFleetLines("ناوگان: تریلی (ترانزیت چادری)")).not.toContain(
+      "ترانزیت",
+    );
+  });
 
-  it('keeps recruitment and service ads out of shipper demand', () => {
-    const job = classifyRules('" به یک منشی توانمند نیازمندیم "')
-    expect(job.klass).toBe('SUPPLY_OR_OTHER')
-    const drivers = classifyRules('به تعدادی وانت و نیسان ثابت جهت دفتر با تضمین درآمد بالا نیازمندیم')
-    expect(drivers.klass).toBe('SUPPLY_OR_OTHER')
-    const service = classifyRules('انجام کلیه خدمات ترخیص کالا از گمرک، حمل و نقل بین المللی و فورواردری با بهترین نرخ. تماس ۰۹۱۲۳۴۵۶۷۸۹')
-    expect(service.klass).toBe('SUPPLY_OR_OTHER')
-    const cooperate = classifyRules('دعوت به همکاری با مجموعه ما، تماس ۰۹۱۲۳۴۵۶۷۸۹')
-    expect(cooperate.klass).toBe('SUPPLY_OR_OTHER')
-    expect(withoutPromoLines('مبداء : کاشان\nبه یک منشی توانمند نیازمندیم')).not.toContain('منشی')
-  })
+  it("keeps recruitment and service ads out of shipper demand", () => {
+    const job = classifyRules('" به یک منشی توانمند نیازمندیم "');
+    expect(job.klass).toBe("SUPPLY_OR_OTHER");
+    const drivers = classifyRules(
+      "به تعدادی وانت و نیسان ثابت جهت دفتر با تضمین درآمد بالا نیازمندیم",
+    );
+    expect(drivers.klass).toBe("SUPPLY_OR_OTHER");
+    const service = classifyRules(
+      "انجام کلیه خدمات ترخیص کالا از گمرک، حمل و نقل بین المللی و فورواردری با بهترین نرخ. تماس ۰۹۱۲۳۴۵۶۷۸۹",
+    );
+    expect(service.klass).toBe("SUPPLY_OR_OTHER");
+    const cooperate = classifyRules(
+      "دعوت به همکاری با مجموعه ما، تماس ۰۹۱۲۳۴۵۶۷۸۹",
+    );
+    expect(cooperate.klass).toBe("SUPPLY_OR_OTHER");
+    expect(
+      withoutPromoLines("مبداء : کاشان\nبه یک منشی توانمند نیازمندیم"),
+    ).not.toContain("منشی");
+  });
 
-  it('keeps single-route loads with a recruitment footer as shipper demand', () => {
-    const post = classifyRules('اعلام بار مجتمع بزرگ صادق بار مشهد\n🚛 نوع ماشین : نیسان\n🔲 مبداء : کاشان\n✅ مقصد : بیرجند\n📦 نوع بار : قالیچه\n🗂 وزن بار : ۲ تن\nبه تعدادی وانت و نیسان ثابت جهت دفتر با تضمین درآمد بالا نیازمندیم\n☎️ تماس با دفتر : ۰۵۱۳۳۶۸۲۰۲۰')
-    expect(post.klass).toBe('DEMAND_SHIPPER')
-    expect(post.fields?.originText).toContain('کاشان')
-    expect(post.fields?.destinationText).toContain('بیرجند')
-  })
+  it("keeps single-route loads with a recruitment footer as shipper demand", () => {
+    const post = classifyRules(
+      "اعلام بار مجتمع بزرگ صادق بار مشهد\n🚛 نوع ماشین : نیسان\n🔲 مبداء : کاشان\n✅ مقصد : بیرجند\n📦 نوع بار : قالیچه\n🗂 وزن بار : ۲ تن\nبه تعدادی وانت و نیسان ثابت جهت دفتر با تضمین درآمد بالا نیازمندیم\n☎️ تماس با دفتر : ۰۵۱۳۳۶۸۲۰۲۰",
+    );
+    expect(post.klass).toBe("DEMAND_SHIPPER");
+    expect(post.fields?.originText).toContain("کاشان");
+    expect(post.fields?.destinationText).toContain("بیرجند");
+  });
 
-  it('demotes posts with several routes and removes them from the demand list', () => {
-    const multiDestination = classifyRules('اعلام بار مجتمع بزرگ صادق بار مشهد\n🚛 نوع ماشین : ۳ دستگاه خاور\n🔲 مبداء : مشهد\n✅ مقصدها :\n۱- کرمانشاه تابلو آسانسور ۱تن\n۲- بیرجند روغن ۲ تن\n۳- گناباد روغن ۲ تن\nبه تعدادی وانت و نیسان ثابت جهت دفتر با تضمین درآمد بالا نیازمندیم')
-    expect(multiDestination.klass).toBe('SUPPLY_OR_OTHER')
-    expect(multiDestination.reasons.supply.join(' ')).toContain('چند مسیر')
-    const multiOrigin = classifyRules('اعلام بار\nمبداء ها :\n۱ - یاسوج بلوط ۵ تن\n۲- یزد اتاق لودر ۳/۲ تن\n✅ مقصد : به مشهد\nنیز وزن بار ۵ تن')
-    expect(multiOrigin.klass).toBe('SUPPLY_OR_OTHER')
-    const sameDestination = classifyRules('اعلام بار\nمبداء : مشهد\n✅ مقصدها :\n۱- بیرجند روغن ۲ تن\n۲- بیرجند عطاری ۲ تن\n📦 وزن بار : ۴ تن')
-    expect(sameDestination.klass).toBe('DEMAND_SHIPPER')
-    const now = Date.parse('2026-12-16T10:00:00Z')
-    const analysis = analyze('اعلام بار\nمبداء : مشهد\n✅ مقصدها :\n۱- کرمانشاه تابلو آسانسور ۱تن\n۲- بیرجند روغن ۲ تن\n۳- گناباد روغن ۲ تن', now)
-    expect(analysis.klass).toBe('SUPPLY_OR_OTHER')
-    expect(analysis.status).toBe('other')
-    expect(analysis.score).toBe(0)
-    const job = analyze('به یک منشی توانمند نیازمندیم', now)
-    expect(job.status).toBe('other')
-    expect(job.score).toBe(0)
-  })
+  it("demotes posts with several routes and removes them from the demand list", () => {
+    const multiDestination = classifyRules(
+      "اعلام بار مجتمع بزرگ صادق بار مشهد\n🚛 نوع ماشین : ۳ دستگاه خاور\n🔲 مبداء : مشهد\n✅ مقصدها :\n۱- کرمانشاه تابلو آسانسور ۱تن\n۲- بیرجند روغن ۲ تن\n۳- گناباد روغن ۲ تن\nبه تعدادی وانت و نیسان ثابت جهت دفتر با تضمین درآمد بالا نیازمندیم",
+    );
+    expect(multiDestination.klass).toBe("SUPPLY_OR_OTHER");
+    expect(multiDestination.reasons.supply.join(" ")).toContain("چند مسیر");
+    const multiOrigin = classifyRules(
+      "اعلام بار\nمبداء ها :\n۱ - یاسوج بلوط ۵ تن\n۲- یزد اتاق لودر ۳/۲ تن\n✅ مقصد : به مشهد\nنیز وزن بار ۵ تن",
+    );
+    expect(multiOrigin.klass).toBe("SUPPLY_OR_OTHER");
+    const sameDestination = classifyRules(
+      "اعلام بار\nمبداء : مشهد\n✅ مقصدها :\n۱- بیرجند روغن ۲ تن\n۲- بیرجند عطاری ۲ تن\n📦 وزن بار : ۴ تن",
+    );
+    expect(sameDestination.klass).toBe("DEMAND_SHIPPER");
+    const now = Date.parse("2026-12-16T10:00:00Z");
+    const analysis = analyze(
+      "اعلام بار\nمبداء : مشهد\n✅ مقصدها :\n۱- کرمانشاه تابلو آسانسور ۱تن\n۲- بیرجند روغن ۲ تن\n۳- گناباد روغن ۲ تن",
+      now,
+    );
+    expect(analysis.klass).toBe("SUPPLY_OR_OTHER");
+    expect(analysis.status).toBe("other");
+    expect(analysis.score).toBe(0);
+    const job = analyze("به یک منشی توانمند نیازمندیم", now);
+    expect(job.status).toBe("other");
+    expect(job.score).toBe(0);
+  });
 
-  it('feeds the analyser so supply ads stay out of the demand list', () => {
-    const now = Date.parse('2026-12-16T10:00:00Z')
-    const supply = analyze('پذیرش بار از تهران به مشهد، تریلی کفی آماده بارگیری، تماس ۰۹۱۲۳۴۵۶۷۸۹', now)
-    expect(supply.klass).toBe('SUPPLY_OR_OTHER')
-    expect(supply.status).toBe('other')
-    expect(supply.score).toBe(0)
-    const demand = analyze('نیازمند حمل ۵۰۰ تن گرانول پلی اتیلن از بندرعباس به مرسین، حمل دریایی FOB. تماس ۰۹۱۲۳۴۵۶۷۸۹', now)
-    expect(demand.klass).toBe('DEMAND_SHIPPER')
-    expect(demand.scope).toBe('international')
-    expect(demand.origin).toBe('بندرعباس')
-    expect(demand.destination).toBe('مرسین')
-    expect(['active', 'review']).toContain(demand.status)
-    expect(demand.extracted?.quantityT).toBe(500)
-    expect(demand.classConfidence).toBeGreaterThan(0.5)
-  })
-})
+  it("feeds the analyser so supply ads stay out of the demand list", () => {
+    const now = Date.parse("2026-12-16T10:00:00Z");
+    const supply = analyze(
+      "پذیرش بار از تهران به مشهد، تریلی کفی آماده بارگیری، تماس ۰۹۱۲۳۴۵۶۷۸۹",
+      now,
+    );
+    expect(supply.klass).toBe("SUPPLY_OR_OTHER");
+    expect(supply.status).toBe("other");
+    expect(supply.score).toBe(0);
+    const demand = analyze(
+      "نیازمند حمل ۵۰۰ تن گرانول پلی اتیلن از بندرعباس به مرسین، حمل دریایی FOB. تماس ۰۹۱۲۳۴۵۶۷۸۹",
+      now,
+    );
+    expect(demand.klass).toBe("DEMAND_SHIPPER");
+    expect(demand.scope).toBe("international");
+    expect(demand.origin).toBe("بندرعباس");
+    expect(demand.destination).toBe("مرسین");
+    expect(["active", "review"]).toContain(demand.status);
+    expect(demand.extracted?.quantityT).toBe(500);
+    expect(demand.classConfidence).toBeGreaterThan(0.5);
+  });
+});
 
-describe('Channel catalogue from the repository', () => {
-  it('has the full list with categories and sections', () => {
-    expect(catalog.length).toBe(182)
-    expect(sections.length).toBe(3)
-    expect(catalog.find(channel => channel.username === 'asanbar')?.category).toBe('اعلام بار / سامانه')
-    expect(catalog.every(channel => channel.category && channel.section && channel.name)).toBe(true)
-    expect(new Set(catalog.map(channel => channel.username)).size).toBe(catalog.length)
-  })
-})
+describe("Channel catalogue from the repository", () => {
+  it("has the full list with categories and sections", () => {
+    expect(catalog.length).toBe(182);
+    expect(sections.length).toBe(3);
+    expect(
+      catalog.find((channel) => channel.username === "asanbar")?.category,
+    ).toBe("اعلام بار / سامانه");
+    expect(
+      catalog.every(
+        (channel) => channel.category && channel.section && channel.name,
+      ),
+    ).toBe(true);
+    expect(new Set(catalog.map((channel) => channel.username)).size).toBe(
+      catalog.length,
+    );
+  });
+});

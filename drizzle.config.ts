@@ -1,5 +1,10 @@
-import { defineConfig } from 'drizzle-kit'
+import { defineConfig } from "drizzle-kit";
 
 export default defineConfig({
-  dialect: 'postgresql', schema: './db/schema.ts', out: 'netlify/database/migrations',
-})
+  dialect: "postgresql",
+  schema: "./db/schema.ts",
+  out: "netlify/database/migrations",
+  dbCredentials: {
+    url: process.env.NETLIFY_DB_URL ?? process.env.DATABASE_URL ?? "",
+  },
+});

@@ -1,289 +1,545 @@
-import { and, asc, desc, eq, gt, inArray, lte, or, sql } from 'drizzle-orm'
-import { load } from 'cheerio'
-import { db } from '../../db/index'
-import { events, messages, sources, telegramPosts } from '../../db/schema'
-import { day, hour, type RecordItem, type Source } from '../lib/freight'
-import { catalog, channelInfo } from './channels'
-import { classifyRules } from './classifier'
-import { analyze, consolidate, hash } from './detection'
-import { noPreviewReason, parsePreview, type ParsedPreview, type PreviewInfo, type TelegramPost } from './telegram'
+import { and, asc, desc, eq, gt, inArray, lte, or, sql } from "drizzle-orm";
+import { load } from "cheerio";
+import { db } from "../../db/index";
+import { events, messages, sources, telegramPosts } from "../../db/schema";
+import { day, hour, type RecordItem, type Source } from "../lib/freight";
+import { catalog, channelInfo } from "./channels";
+import { classifyRules } from "./classifier";
+import { analyze, consolidate, hash } from "./detection";
+import {
+  noPreviewReason,
+  parsePreview,
+  type ParsedPreview,
+  type PreviewInfo,
+  type TelegramPost,
+} from "./telegram";
 
 const feeds: Record<string, string> = {
-  mehr: 'https://www.mehrnews.com/rss/tp/25',
-  times: 'https://www.tehrantimes.com/rss/tp/697',
-}
-export const channelId = /^tg:[a-z0-9_]{5,32}$/
+  mehr: "https://www.mehrnews.com/rss/tp/25",
+  times: "https://www.tehrantimes.com/rss/tp/697",
+};
+export const channelId = /^tg:[a-z0-9_]{5,32}$/;
 export class InputError extends Error {}
-export type Entry = Pick<RecordItem, 'source' | 'id' | 'url' | 'published' | 'text'>
+export type Entry = Pick<
+  RecordItem,
+  "source" | "id" | "url" | "published" | "text"
+>;
 
 // Telegram web collector settings, adapted from kashfe_bar/freightmvp/telegram.py for a
 // scheduled server job: small page budgets per run, resumable cursors in the sources row.
-const RETENTION_DAYS = 31
-const UPDATE_MAX_PAGES = 2
-const BACKFILL_MAX_PAGES = 1
-const PAGE_TIMEOUT_MS = 15000
-const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36 SmartFreightDiscovery/1.0'
+const RETENTION_DAYS = 31;
+const UPDATE_MAX_PAGES = 2;
+const BACKFILL_MAX_PAGES = 1;
+const PAGE_TIMEOUT_MS = 15000;
+const USER_AGENT =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36 SmartFreightDiscovery/1.0";
 
-let ready: Promise<void> | null = null
+let ready: Promise<void> | null = null;
 
 async function setup() {
-  const existing = await db.select({ id: sources.id }).from(sources)
-  const have = new Set(existing.map(row => row.id))
+  const existing = await db.select({ id: sources.id }).from(sources);
+  const have = new Set(existing.map((row) => row.id));
   const base = [
-    { id: 'mehr', name: 'خبرگزاری مهر • اقتصاد', enabled: true },
-    { id: 'times', name: 'تهران تایمز • اقتصاد', enabled: true },
-  ].filter(row => !have.has(row.id))
-  if (base.length) await db.insert(sources).values(base).onConflictDoNothing()
-  const channels = catalog.filter(channel => !have.has(`tg:${channel.username}`)).map(channel => ({
-    id: `tg:${channel.username}`, name: channel.name, enabled: false, due: 0,
-    section: channel.section, category: channel.category, language: channel.language,
-    declaredType: channel.declaredType, note: channel.note,
-  }))
+    { id: "mehr", name: "خبرگزاری مهر • اقتصاد", enabled: true },
+    { id: "times", name: "تهران تایمز • اقتصاد", enabled: true },
+  ].filter((row) => !have.has(row.id));
+  if (base.length) await db.insert(sources).values(base).onConflictDoNothing();
+  const channels = catalog
+    .filter((channel) => !have.has(`tg:${channel.username}`))
+    .map((channel) => ({
+      id: `tg:${channel.username}`,
+      name: channel.name,
+      enabled: false,
+      due: 0,
+      section: channel.section,
+      category: channel.category,
+      language: channel.language,
+      declaredType: channel.declaredType,
+      note: channel.note,
+    }));
   for (let start = 0; start < channels.length; start += 60) {
-    await db.insert(sources).values(channels.slice(start, start + 60)).onConflictDoNothing()
+    await db
+      .insert(sources)
+      .values(channels.slice(start, start + 60))
+      .onConflictDoNothing();
   }
   // Fill catalogue metadata for channels that were inserted by an earlier version.
-  const missingMeta = await db.select({ id: sources.id }).from(sources).where(and(eq(sources.section, ''), sql`${sources.id} like 'tg:%'`))
+  const missingMeta = await db
+    .select({ id: sources.id })
+    .from(sources)
+    .where(and(eq(sources.section, ""), sql`${sources.id} like 'tg:%'`));
   for (const row of missingMeta) {
-    const channel = channelInfo(row.id.slice(3))
-    if (!channel) continue
-    await db.update(sources).set({ name: channel.name, section: channel.section, category: channel.category, language: channel.language, declaredType: channel.declaredType, note: channel.note }).where(eq(sources.id, row.id))
+    const channel = channelInfo(row.id.slice(3));
+    if (!channel) continue;
+    await db
+      .update(sources)
+      .set({
+        name: channel.name,
+        section: channel.section,
+        category: channel.category,
+        language: channel.language,
+        declaredType: channel.declaredType,
+        note: channel.note,
+      })
+      .where(eq(sources.id, row.id));
   }
 }
 
 export async function initialize() {
   if (!ready) {
-    ready = setup().catch(error => { ready = null; throw error })
+    ready = setup().catch((error) => {
+      ready = null;
+      throw error;
+    });
   }
-  await ready
+  await ready;
 }
 
 export async function snapshot() {
-  await initialize()
-  const now = Date.now()
+  await initialize();
+  const now = Date.now();
   const [list, records] = await Promise.all([
-    db.select().from(sources).orderBy(desc(sources.enabled), desc(sources.checked), asc(sources.name)),
-    db.select().from(messages).where(or(gt(messages.published, now - 31 * day), eq(messages.saved, true))).orderBy(desc(messages.saved), desc(messages.published)).limit(3001),
-  ])
-  return { now, sources: list, items: consolidate(records.slice(0, 3000), list, now), truncated: records.length > 3000 }
+    db
+      .select()
+      .from(sources)
+      .orderBy(desc(sources.enabled), desc(sources.checked), asc(sources.name)),
+    db
+      .select()
+      .from(messages)
+      .where(
+        or(gt(messages.published, now - 31 * day), eq(messages.saved, true)),
+      )
+      .orderBy(desc(messages.saved), desc(messages.published))
+      .limit(3001),
+  ]);
+  return {
+    now,
+    sources: list,
+    items: consolidate(records.slice(0, 3000), list, now),
+    truncated: records.length > 3000,
+  };
 }
 
 export async function ingest(entries: Entry[], news = false) {
-  const now = Date.now()
-  const eligible = entries.filter(entry => entry.text.trim() && entry.published <= now + 60000 && entry.published > now - 31 * day)
-  const batch = [...new Map(eligible.map(entry => [entry.id, entry])).values()]
-  if (!batch.length) return 0
-  const known = await db.select({ id: messages.id, text: messages.text }).from(messages).where(inArray(messages.id, batch.map(entry => entry.id)))
-  const existing = new Map(known.map(entry => [entry.id, entry.text]))
-  const changed = batch.filter(entry => existing.get(entry.id) !== entry.text).map(entry => ({ ...entry, analysis: analyze(entry.text, entry.published, news) }))
-  if (!changed.length) return 0
-  const fresh = changed.filter(row => !existing.has(row.id))
-  if (fresh.length) await db.insert(messages).values(fresh).onConflictDoNothing()
-  for (const entry of changed.filter(row => existing.has(row.id))) {
-    await db.transaction(async transaction => {
-      await transaction.insert(events).values({ message: entry.id, at: now, action: 'edit', detail: existing.get(entry.id)! })
-      await transaction.update(messages).set({ text: entry.text, analysis: entry.analysis, verdict: null, reviewed: null, note: '' }).where(eq(messages.id, entry.id))
-    })
+  const now = Date.now();
+  const eligible = entries.filter(
+    (entry) =>
+      entry.text.trim() &&
+      entry.published <= now + 60000 &&
+      entry.published > now - 31 * day,
+  );
+  const batch = [
+    ...new Map(eligible.map((entry) => [entry.id, entry])).values(),
+  ];
+  if (!batch.length) return 0;
+  const known = await db
+    .select({ id: messages.id, text: messages.text })
+    .from(messages)
+    .where(
+      inArray(
+        messages.id,
+        batch.map((entry) => entry.id),
+      ),
+    );
+  const existing = new Map(known.map((entry) => [entry.id, entry.text]));
+  const changed = batch
+    .filter((entry) => existing.get(entry.id) !== entry.text)
+    .map((entry) => ({
+      ...entry,
+      analysis: analyze(entry.text, entry.published, news),
+    }));
+  if (!changed.length) return 0;
+  const fresh = changed.filter((row) => !existing.has(row.id));
+  if (fresh.length)
+    await db.insert(messages).values(fresh).onConflictDoNothing();
+  for (const entry of changed.filter((row) => existing.has(row.id))) {
+    await db.transaction(async (transaction) => {
+      await transaction.insert(events).values({
+        message: entry.id,
+        at: now,
+        action: "edit",
+        detail: existing.get(entry.id)!,
+      });
+      await transaction
+        .update(messages)
+        .set({
+          text: entry.text,
+          analysis: entry.analysis,
+          verdict: null,
+          reviewed: null,
+          note: "",
+        })
+        .where(eq(messages.id, entry.id));
+    });
   }
-  return changed.length
+  return changed.length;
 }
 
 function headlines(xml: string, source: string) {
-  const feed = load(xml, { xml: true })
-  const rows: Entry[] = []
-  if (!feed('item').length) throw new InputError('ساختار خوراک خبری قابل خواندن نیست.')
-  feed('item').each((_, node) => {
-    const entry = feed(node)
-    const text = load(entry.find('title').text() + ' — ' + entry.find('description').text()).text().trim().slice(0, 1500)
-    const url = entry.find('link').text().trim()
-    const published = Date.parse(entry.find('pubDate').text())
-    if (!/^https?:\/\/(?:www\.)?(?:mehrnews|tehrantimes)\.com\//i.test(url) || !Number.isFinite(published)) return
-    if (/صادرات|ترانزیت|بارگیری|حمل.ونقل|حمل و نقل|واردات|گمرک|محموله|بندر|ناوگان|freight|export|import\b|transport|transit|logistics|cargo|shipping/i.test(text)) {
-      rows.push({ source, text, published, url, id: `${source}:${hash(url)}` })
+  const feed = load(xml, { xml: true });
+  const rows: Entry[] = [];
+  if (!feed("item").length)
+    throw new InputError("ساختار خوراک خبری قابل خواندن نیست.");
+  feed("item").each((_, node) => {
+    const entry = feed(node);
+    const text = load(
+      entry.find("title").text() + " — " + entry.find("description").text(),
+    )
+      .text()
+      .trim()
+      .slice(0, 1500);
+    const url = entry.find("link").text().trim();
+    const published = Date.parse(entry.find("pubDate").text());
+    if (
+      !/^https?:\/\/(?:www\.)?(?:mehrnews|tehrantimes)\.com\//i.test(url) ||
+      !Number.isFinite(published)
+    )
+      return;
+    if (
+      /صادرات|ترانزیت|بارگیری|حمل.ونقل|حمل و نقل|واردات|گمرک|محموله|بندر|ناوگان|freight|export|import\b|transport|transit|logistics|cargo|shipping/i.test(
+        text,
+      )
+    ) {
+      rows.push({ source, text, published, url, id: `${source}:${hash(url)}` });
     }
-  })
-  return rows
+  });
+  return rows;
 }
 
 // ------------------------------------------------------------------ Telegram web collector
-const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function fetchPage(url: string) {
-  let response: Response
+  let response: Response;
   try {
     response = await fetch(url, {
-      redirect: 'follow', signal: AbortSignal.timeout(PAGE_TIMEOUT_MS),
-      headers: { 'User-Agent': USER_AGENT, 'Accept-Language': 'en-US,en;q=0.8,fa;q=0.6', Accept: 'text/html,application/xhtml+xml' },
-    })
+      redirect: "follow",
+      signal: AbortSignal.timeout(PAGE_TIMEOUT_MS),
+      headers: {
+        "User-Agent": USER_AGENT,
+        "Accept-Language": "en-US,en;q=0.8,fa;q=0.6",
+        Accept: "text/html,application/xhtml+xml",
+      },
+    });
   } catch {
-    throw new InputError('اتصال به تلگرام برقرار نشد. دوباره تلاش کنید.')
+    throw new InputError("اتصال به تلگرام برقرار نشد. دوباره تلاش کنید.");
   }
   if (response.status === 429) {
-    const retry = response.headers.get('retry-after')
-    throw new InputError(`تلگرام محدودیت نرخ اعلام کرد${retry ? ` (${retry} ثانیه)` : ''}؛ بررسی بعدی به تعویق افتاد.`)
+    const retry = response.headers.get("retry-after");
+    throw new InputError(
+      `تلگرام محدودیت نرخ اعلام کرد${retry ? ` (${retry} ثانیه)` : ""}؛ بررسی بعدی به تعویق افتاد.`,
+    );
   }
-  if (response.status === 404) throw new InputError('کانال پیدا نشد (HTTP 404).')
-  if (!response.ok) throw new InputError(`دریافت ناموفق (HTTP ${response.status}).`)
-  const body = await response.text()
-  if (body.length > 2_500_000) throw new InputError('اندازهٔ پاسخ بیش از حد مجاز است.')
-  return body
+  if (response.status === 404)
+    throw new InputError("کانال پیدا نشد (HTTP 404).");
+  if (!response.ok)
+    throw new InputError(`دریافت ناموفق (HTTP ${response.status}).`);
+  const body = await response.text();
+  if (body.length > 2_500_000)
+    throw new InputError("اندازهٔ پاسخ بیش از حد مجاز است.");
+  return body;
 }
 
-type CollectorState = { pages: number; seen: Map<number, TelegramPost> }
+type CollectorState = { pages: number; seen: Map<number, TelegramPost> };
 
-async function telegramPages(username: string, state: CollectorState, startBefore: number | null, limit: number, stop: (preview: ParsedPreview) => boolean) {
-  let before = startBefore
-  let pages = 0
-  let last: ParsedPreview | null = null
+async function telegramPages(
+  username: string,
+  state: CollectorState,
+  startBefore: number | null,
+  limit: number,
+  stop: (preview: ParsedPreview) => boolean,
+) {
+  let before = startBefore;
+  let pages = 0;
+  let last: ParsedPreview | null = null;
   while (pages < limit) {
-    if (state.pages > 0) await sleep(1200 + Math.random() * 600)
-    const url = `https://t.me/s/${username}` + (before ? `?before=${before}` : '')
-    const preview = parsePreview(await fetchPage(url), username)
-    state.pages++
-    pages++
-    last = preview
-    for (const post of preview.posts) state.seen.set(post.msgId, post)
-    if (stop(preview) || !preview.before || !preview.posts.length) break
-    before = preview.before
+    if (state.pages > 0) await sleep(1200 + Math.random() * 600);
+    const url =
+      `https://t.me/s/${username}` + (before ? `?before=${before}` : "");
+    const preview = parsePreview(await fetchPage(url), username);
+    state.pages++;
+    pages++;
+    last = preview;
+    for (const post of preview.posts) state.seen.set(post.msgId, post);
+    if (stop(preview) || !preview.before || !preview.posts.length) break;
+    before = preview.before;
   }
-  return last
+  return last;
 }
 
 async function collectTelegram(source: Source) {
-  const username = source.id.slice(3)
-  const state: CollectorState = { pages: 0, seen: new Map() }
-  const now = Date.now()
-  const cutoff = new Date(now - RETENTION_DAYS * day).toISOString().slice(0, 10)
-  let hi = source.hiMark ?? null
-  let lo = source.loMark ?? null
-  let backfillDone = Boolean(source.backfillDone)
-  let info: PreviewInfo = {}
-  let gap = false
-  let stopped = ''
+  const username = source.id.slice(3);
+  const state: CollectorState = { pages: 0, seen: new Map() };
+  const now = Date.now();
+  const cutoff = new Date(now - RETENTION_DAYS * day)
+    .toISOString()
+    .slice(0, 10);
+  let hi = source.hiMark ?? null;
+  let lo = source.loMark ?? null;
+  let backfillDone = Boolean(source.backfillDone);
+  let info: PreviewInfo = {};
+  let gap = false;
+  let stopped = "";
 
   // First page: channel info + newest posts.
-  const first = await telegramPages(username, state, null, 1, () => true)
-  if (!first) throw new InputError('پاسخ تلگرام خوانده نشد.')
-  const reason = noPreviewReason(first)
-  if (reason) throw new InputError(reason)
-  info = first.info
-  const firstIds = first.posts.map(post => post.msgId)
+  const first = await telegramPages(username, state, null, 1, () => true);
+  if (!first) throw new InputError("پاسخ تلگرام خوانده نشد.");
+  const reason = noPreviewReason(first);
+  if (reason) throw new InputError(reason);
+  info = first.info;
+  const firstIds = first.posts.map((post) => post.msgId);
   if (hi === null) {
-    hi = firstIds.length ? Math.max(...firstIds) : null
-    lo = firstIds.length ? Math.min(...firstIds) : null
-    const newestDate = first.posts.length ? first.posts.map(post => post.date.slice(0, 10)).sort()[0] : cutoff
-    backfillDone = !first.posts.length || !lo || lo <= 1 || newestDate < cutoff
+    hi = firstIds.length ? Math.max(...firstIds) : null;
+    lo = firstIds.length ? Math.min(...firstIds) : null;
+    const newestDate = first.posts.length
+      ? first.posts.map((post) => post.date.slice(0, 10)).sort()[0]
+      : cutoff;
+    backfillDone = !first.posts.length || !lo || lo <= 1 || newestDate < cutoff;
   } else {
     // Update walk: newest page down to the last seen id, with a bounded page budget.
-    let reached = first.posts.some(post => post.msgId <= hi!)
+    let reached = first.posts.some((post) => post.msgId <= hi!);
     if (!reached && firstIds.length && first.before) {
-      let cursor: number | null = first.before
-      const knownHi = hi
-      const last = await telegramPages(username, state, cursor, UPDATE_MAX_PAGES - 1, preview => preview.posts.some(post => post.msgId <= knownHi) || !preview.before)
-      if (last && !last.posts.some(post => post.msgId <= knownHi) && last.before) gap = true
+      let cursor: number | null = first.before;
+      const knownHi = hi;
+      const last = await telegramPages(
+        username,
+        state,
+        cursor,
+        UPDATE_MAX_PAGES - 1,
+        (preview) =>
+          preview.posts.some((post) => post.msgId <= knownHi) ||
+          !preview.before,
+      );
+      if (
+        last &&
+        !last.posts.some((post) => post.msgId <= knownHi) &&
+        last.before
+      )
+        gap = true;
     }
-    const seenIds = [...state.seen.keys()]
-    if (seenIds.length) hi = Math.max(hi!, ...seenIds)
+    const seenIds = [...state.seen.keys()];
+    if (seenIds.length) hi = Math.max(hi!, ...seenIds);
 
     // Backfill walk: continue below lo_mark, one page per run, down to the 31-day window.
     if (!backfillDone && lo && lo > 1) {
-      for (let page = 0; page < BACKFILL_MAX_PAGES && !backfillDone && lo && lo > 1; page++) {
-        if (state.pages > 0) await sleep(1200 + Math.random() * 600)
-        const preview = parsePreview(await fetchPage(`https://t.me/s/${username}?before=${lo}`), username)
-        state.pages++
-        const older = preview.posts.filter(post => post.msgId < lo!)
-        for (const post of older) state.seen.set(post.msgId, post)
-        if (!older.length) { backfillDone = true; break }
-        const ids = older.map(post => post.msgId)
-        const oldestDate = older.map(post => post.date.slice(0, 10)).sort()[0]
-        lo = Math.min(lo!, ...ids)
-        if (lo <= 1 || (oldestDate && oldestDate < cutoff)) { backfillDone = true; stopped = 'رسیدن به مرز ۳۱ روز' }
+      for (
+        let page = 0;
+        page < BACKFILL_MAX_PAGES && !backfillDone && lo && lo > 1;
+        page++
+      ) {
+        if (state.pages > 0) await sleep(1200 + Math.random() * 600);
+        const preview = parsePreview(
+          await fetchPage(`https://t.me/s/${username}?before=${lo}`),
+          username,
+        );
+        state.pages++;
+        const older = preview.posts.filter((post) => post.msgId < lo!);
+        for (const post of older) state.seen.set(post.msgId, post);
+        if (!older.length) {
+          backfillDone = true;
+          break;
+        }
+        const ids = older.map((post) => post.msgId);
+        const oldestDate = older
+          .map((post) => post.date.slice(0, 10))
+          .sort()[0];
+        lo = Math.min(lo!, ...ids);
+        if (lo <= 1 || (oldestDate && oldestDate < cutoff)) {
+          backfillDone = true;
+          stopped = "رسیدن به مرز ۳۱ روز";
+        }
       }
     }
   }
 
   // Save every extracted post with its rule-based class and fields, like tg_upsert_posts.
-  const fetchedAt = Date.now()
-  const saved = [...state.seen.values()].sort((a, b) => a.msgId - b.msgId).map(post => {
-    const classification = classifyRules(post.text)
-    const eligible = Boolean(post.text.trim()) && post.published <= now + 60000 && post.published > now - RETENTION_DAYS * day
-    return {
-      id: `${source.id}:${post.msgId}`, source: source.id, msgId: post.msgId, published: post.published, date: post.date, text: post.text,
-      mediaType: post.mediaType, media: post.media, links: post.links, hashtags: post.hashtags, views: post.views, forwards: post.forwards,
-      replies: post.replies, author: post.author, forwardedFrom: post.forwardedFrom, replyTo: post.replyTo, edited: post.edited, url: post.url,
-      klass: classification.klass, confidence: classification.confidence, fields: classification.fields, ingested: eligible, fetched: fetchedAt,
-    }
-  })
+  const fetchedAt = Date.now();
+  const saved = [...state.seen.values()]
+    .sort((a, b) => a.msgId - b.msgId)
+    .map((post) => {
+      const classification = classifyRules(post.text);
+      const eligible =
+        Boolean(post.text.trim()) &&
+        post.published <= now + 60000 &&
+        post.published > now - RETENTION_DAYS * day;
+      return {
+        id: `${source.id}:${post.msgId}`,
+        source: source.id,
+        msgId: post.msgId,
+        published: post.published,
+        date: post.date,
+        text: post.text,
+        mediaType: post.mediaType,
+        media: post.media,
+        links: post.links,
+        hashtags: post.hashtags,
+        views: post.views,
+        forwards: post.forwards,
+        replies: post.replies,
+        author: post.author,
+        forwardedFrom: post.forwardedFrom,
+        replyTo: post.replyTo,
+        edited: post.edited,
+        url: post.url,
+        klass: classification.klass,
+        confidence: classification.confidence,
+        fields: classification.fields,
+        ingested: eligible,
+        fetched: fetchedAt,
+      };
+    });
   for (const row of saved) {
-    await db.insert(telegramPosts).values(row).onConflictDoUpdate({
-      target: telegramPosts.id,
-      set: {
-        published: row.published, date: row.date, text: row.text, mediaType: row.mediaType, media: row.media, links: row.links,
-        hashtags: row.hashtags, views: row.views, forwards: row.forwards, replies: row.replies, author: row.author,
-        forwardedFrom: row.forwardedFrom, replyTo: row.replyTo, edited: row.edited, url: row.url, klass: row.klass,
-        confidence: row.confidence, fields: row.fields, ingested: row.ingested, fetched: row.fetched,
-      },
-    })
+    await db
+      .insert(telegramPosts)
+      .values(row)
+      .onConflictDoUpdate({
+        target: telegramPosts.id,
+        set: {
+          published: row.published,
+          date: row.date,
+          text: row.text,
+          mediaType: row.mediaType,
+          media: row.media,
+          links: row.links,
+          hashtags: row.hashtags,
+          views: row.views,
+          forwards: row.forwards,
+          replies: row.replies,
+          author: row.author,
+          forwardedFrom: row.forwardedFrom,
+          replyTo: row.replyTo,
+          edited: row.edited,
+          url: row.url,
+          klass: row.klass,
+          confidence: row.confidence,
+          fields: row.fields,
+          ingested: row.ingested,
+          fetched: row.fetched,
+        },
+      });
   }
 
   // Feed the freight analyser with the eligible posts. It re-runs on edited text and logs the old text.
-  const entries: Entry[] = saved.filter(row => row.text.trim() && row.published <= now + 60000 && row.published > now - RETENTION_DAYS * day).map(row => ({
-    id: row.id, source: source.id, url: row.url, published: row.published, text: row.text,
-  }))
-  const count = await ingest(entries)
-  const [stats] = await db.select({
-    posts: sql<number>`count(*)::int`,
-    demand: sql<number>`(count(*) filter (where ${telegramPosts.klass} like 'DEMAND%'))::int`,
-    lastPost: sql<string>`coalesce(max(${telegramPosts.published}), 0)::text`,
-  }).from(telegramPosts).where(eq(telegramPosts.source, source.id))
-  const title = source.name.startsWith('@') && info.title ? info.title : source.name
-  await db.update(sources).set({
-    name: title, checked: now, error: '', count: state.seen.size,
-    subscribers: info.subscribers ?? source.subscribers ?? null,
-    hiMark: hi, loMark: lo, backfillDone,
-    posts: Number(stats?.posts || 0), demand: Number(stats?.demand || 0),
-    lastPost: Number(stats?.lastPost || 0) || null,
-    due: gap || !backfillDone ? now + 2 * 60000 : now + 15 * 60000,
-  }).where(eq(sources.id, source.id))
-  void stopped
-  return { count, seen: state.seen.size }
+  const entries: Entry[] = saved
+    .filter(
+      (row) =>
+        row.text.trim() &&
+        row.published <= now + 60000 &&
+        row.published > now - RETENTION_DAYS * day,
+    )
+    .map((row) => ({
+      id: row.id,
+      source: source.id,
+      url: row.url,
+      published: row.published,
+      text: row.text,
+    }));
+  const count = await ingest(entries);
+  const [stats] = await db
+    .select({
+      posts: sql<number>`count(*)::int`,
+      demand: sql<number>`(count(*) filter (where ${telegramPosts.klass} like 'DEMAND%'))::int`,
+      lastPost: sql<string>`coalesce(max(${telegramPosts.published}), 0)::text`,
+    })
+    .from(telegramPosts)
+    .where(eq(telegramPosts.source, source.id));
+  const title =
+    source.name.startsWith("@") && info.title ? info.title : source.name;
+  await db
+    .update(sources)
+    .set({
+      name: title,
+      checked: now,
+      error: "",
+      count: state.seen.size,
+      subscribers: info.subscribers ?? source.subscribers ?? null,
+      hiMark: hi,
+      loMark: lo,
+      backfillDone,
+      posts: Number(stats?.posts || 0),
+      demand: Number(stats?.demand || 0),
+      lastPost: Number(stats?.lastPost || 0) || null,
+      due: gap || !backfillDone ? now + 2 * 60000 : now + 15 * 60000,
+    })
+    .where(eq(sources.id, source.id));
+  void stopped;
+  return { count, seen: state.seen.size };
 }
 
 async function collect(source: Source) {
-  if (channelId.test(source.id)) return collectTelegram(source)
-  const url = feeds[source.id]
-  if (!url) throw new InputError('منبع ناشناخته است.')
-  const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(8500), headers: { 'User-Agent': 'KashfBar/1.0' } })
-  if (!response.ok) throw new InputError(`دریافت ناموفق (HTTP ${response.status})`)
-  const body = await response.text()
-  if (body.length > 2500000) throw new InputError('اندازهٔ پاسخ بیش از حد مجاز است.')
-  const rows = headlines(body, source.id)
-  const count = await ingest(rows, true)
-  return { count, seen: rows.length }
+  if (channelId.test(source.id)) return collectTelegram(source);
+  const url = feeds[source.id];
+  if (!url) throw new InputError("منبع ناشناخته است.");
+  const response = await fetch(url, {
+    redirect: "error",
+    signal: AbortSignal.timeout(8500),
+    headers: { "User-Agent": "KashfBar/1.0" },
+  });
+  if (!response.ok)
+    throw new InputError(`دریافت ناموفق (HTTP ${response.status})`);
+  const body = await response.text();
+  if (body.length > 2500000)
+    throw new InputError("اندازهٔ پاسخ بیش از حد مجاز است.");
+  const rows = headlines(body, source.id);
+  const count = await ingest(rows, true);
+  return { count, seen: rows.length };
 }
 
 export async function synchronize(id?: string, scheduled = false) {
-  await initialize()
-  const now = Date.now()
-  const due = scheduled ? lte(sources.due, now) : or(lte(sources.checked, now - 60000), eq(sources.due, 0))
-  const list = await db.select().from(sources).where(and(eq(sources.enabled, true), id ? eq(sources.id, id) : undefined, due)).orderBy(asc(sources.due)).limit(5)
-  let checked = 0; let errors = 0; let count = 0
+  await initialize();
+  const now = Date.now();
+  const due = scheduled
+    ? lte(sources.due, now)
+    : or(lte(sources.checked, now - 60000), eq(sources.due, 0));
+  const list = await db
+    .select()
+    .from(sources)
+    .where(
+      and(eq(sources.enabled, true), id ? eq(sources.id, id) : undefined, due),
+    )
+    .orderBy(asc(sources.due))
+    .limit(5);
+  let checked = 0;
+  let errors = 0;
+  let count = 0;
   for (const source of list) {
-    const [lease] = await db.update(sources).set({ due: now + 2 * 60000 }).where(and(eq(sources.id, source.id), eq(sources.due, source.due))).returning({ id: sources.id })
-    if (!lease) continue
-    let ingested = 0; let error = ''; let seen = 0
+    const [lease] = await db
+      .update(sources)
+      .set({ due: now + 2 * 60000 })
+      .where(and(eq(sources.id, source.id), eq(sources.due, source.due)))
+      .returning({ id: sources.id });
+    if (!lease) continue;
+    let ingested = 0;
+    let error = "";
+    let seen = 0;
     try {
-      const result = await collect(source)
-      ingested = result.count; seen = result.seen
+      const result = await collect(source);
+      ingested = result.count;
+      seen = result.seen;
     } catch (failure) {
-      error = failure instanceof InputError ? failure.message : 'دریافت یا پردازش منبع ناموفق بود. دوباره تلاش کنید.'
+      error =
+        failure instanceof InputError
+          ? failure.message
+          : "دریافت یا پردازش منبع ناموفق بود. دوباره تلاش کنید.";
     }
     if (error) {
-      await db.update(sources).set({ checked: now, error, due: now + (channelId.test(source.id) ? hour : 45 * 60000) }).where(eq(sources.id, source.id))
+      await db
+        .update(sources)
+        .set({
+          checked: now,
+          error,
+          due: now + (channelId.test(source.id) ? hour : 45 * 60000),
+        })
+        .where(eq(sources.id, source.id));
     } else if (!channelId.test(source.id)) {
-      await db.update(sources).set({ checked: now, error: '', count: seen, due: now + 45 * 60000 }).where(eq(sources.id, source.id))
+      await db
+        .update(sources)
+        .set({ checked: now, error: "", count: seen, due: now + 45 * 60000 })
+        .where(eq(sources.id, source.id));
     }
-    checked++; if (error) errors++; count += ingested
+    checked++;
+    if (error) errors++;
+    count += ingested;
   }
-  return { checked, errors, count }
+  return { checked, errors, count };
 }

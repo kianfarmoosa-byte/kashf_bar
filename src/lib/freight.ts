@@ -1,46 +1,122 @@
-export const hour = 3600000
-export const day = 24 * hour
-export const stateLabels = { active: 'فعال', review: 'نیاز به بررسی', closed: 'بسته', expired: 'منقضی', signal: 'نشانه بازار', other: 'غیرتقاضا' }
-export type State = keyof typeof stateLabels
-export type Verdict = 'active' | 'closed' | 'other' | 'review' | null
-export type TgClass = 'DEMAND_SHIPPER' | 'DEMAND_BROKER' | 'SUPPLY_OR_OTHER' | 'NON_FA'
+export const hour = 3600000;
+export const day = 24 * hour;
+export const stateLabels = {
+  active: "فعال",
+  review: "نیاز به بررسی",
+  closed: "بسته",
+  expired: "منقضی",
+  signal: "نشانه بازار",
+  other: "غیرتقاضا",
+};
+export type State = keyof typeof stateLabels;
+export type Verdict = "active" | "closed" | "other" | "review" | null;
+export type TgClass =
+  "DEMAND_SHIPPER" | "DEMAND_BROKER" | "SUPPLY_OR_OTHER" | "NON_FA";
 export type ExtractedSummary = {
-  origin: string; originText: string; originCountry: string; destination: string; destinationText: string; destinationCountry: string
-  commodity: string; commodityText: string; quantityT: number | null; containers: number | null; mode: string; incoterm: string
-  hsCode: string; phones: string[]; international: boolean; internationalReason: string; issuerName: string
-}
+  origin: string;
+  originText: string;
+  originCountry: string;
+  destination: string;
+  destinationText: string;
+  destinationCountry: string;
+  commodity: string;
+  commodityText: string;
+  quantityT: number | null;
+  containers: number | null;
+  mode: string;
+  incoterm: string;
+  hsCode: string;
+  phones: string[];
+  international: boolean;
+  internationalReason: string;
+  issuerName: string;
+};
 export type Analysis = {
-  origin: string; destination: string; scope: 'domestic' | 'international' | 'unknown'
-  product: string; weight: string; vehicle: string; phone: string; score: number
-  status: State; reasons: string[]; expires: number; fingerprint: string; hardDeadline: boolean
-  klass?: TgClass; classConfidence?: number; extracted?: ExtractedSummary
-}
+  origin: string;
+  destination: string;
+  scope: "domestic" | "international" | "unknown";
+  product: string;
+  weight: string;
+  vehicle: string;
+  phone: string;
+  score: number;
+  status: State;
+  reasons: string[];
+  expires: number;
+  fingerprint: string;
+  hardDeadline: boolean;
+  klass?: TgClass;
+  classConfidence?: number;
+  extracted?: ExtractedSummary;
+};
 export type Source = {
-  id: string; name: string; enabled: boolean; checked: number | null; error: string; count: number
-  section?: string; category?: string; language?: string; declaredType?: string; note?: string
-  subscribers?: number | null; hiMark?: number | null; loMark?: number | null; backfillDone?: boolean
-  posts?: number; demand?: number; lastPost?: number | null
-}
+  id: string;
+  name: string;
+  enabled: boolean;
+  checked: number | null;
+  error: string;
+  count: number;
+  section?: string;
+  category?: string;
+  language?: string;
+  declaredType?: string;
+  note?: string;
+  subscribers?: number | null;
+  hiMark?: number | null;
+  loMark?: number | null;
+  backfillDone?: boolean;
+  posts?: number;
+  demand?: number;
+  lastPost?: number | null;
+};
 export type RecordItem = {
-  id: string; source: string; text: string; url: string; published: number; analysis: Analysis
-  saved: boolean; verdict: Verdict; reviewed: number | null; note: string
-}
-export type Freight = RecordItem & Analysis & { copies: number; sourceName: string; confirmed: boolean }
-export type Snapshot = { sources: Source[]; items: Freight[]; now: number; truncated?: boolean }
+  id: string;
+  source: string;
+  text: string;
+  url: string;
+  published: number;
+  analysis: Analysis;
+  saved: boolean;
+  verdict: Verdict;
+  reviewed: number | null;
+  note: string;
+};
+export type Freight = RecordItem &
+  Analysis & { copies: number; sourceName: string; confirmed: boolean };
+export type Snapshot = {
+  sources: Source[];
+  items: Freight[];
+  now: number;
+  truncated?: boolean;
+};
 export function normalize(input: string) {
-  return input.toLowerCase().replace(/[۰-۹٠-٩]/g, digit => String(digit.charCodeAt(0) & 15))
-    .replace(/[يى]/g, 'ی').replace(/ك/g, 'ک').replace(/[أإآ]/g, 'ا').replace(/[\u064b-\u065fـ]/g, '')
-    .replace(/[\u200c\u200d_#]/g, ' ').replace(/\s+/g, ' ').trim()
+  return input
+    .toLowerCase()
+    .replace(/[۰-۹٠-٩]/g, (digit) => String(digit.charCodeAt(0) & 15))
+    .replace(/[يى]/g, "ی")
+    .replace(/ك/g, "ک")
+    .replace(/[أإآ]/g, "ا")
+    .replace(/[\u064b-\u065fـ]/g, "")
+    .replace(/[\u200c\u200d_#]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
 }
-export const fa = (number: number) => number.toLocaleString('fa-IR')
-export const digits = (value: string) => value.replace(/\d/g, digit => '۰۱۲۳۴۵۶۷۸۹'[Number(digit)])
+export const fa = (number: number) => number.toLocaleString("fa-IR");
+export const digits = (value: string) =>
+  value.replace(/\d/g, (digit) => "۰۱۲۳۴۵۶۷۸۹"[Number(digit)]);
 export function time(value: number, date = false) {
-  return new Intl.DateTimeFormat('fa-IR', { timeZone: 'Asia/Tehran', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', ...(date ? { day: 'numeric', month: 'long' } : {}) }).format(value)
+  return new Intl.DateTimeFormat("fa-IR", {
+    timeZone: "Asia/Tehran",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+    ...(date ? { day: "numeric", month: "long" } : {}),
+  }).format(value);
 }
 export function ago(now: number, date: number) {
-  const minutes = Math.floor((now - date) / 60000)
-  if (minutes < 1) return 'همین حالا'
-  if (minutes < 60) return `${fa(minutes)} دقیقه پیش`
-  if (minutes < 1440) return `${fa(Math.floor(minutes / 60))} ساعت پیش`
-  return `${fa(Math.floor(minutes / 1440))} روز پیش`
+  const minutes = Math.floor((now - date) / 60000);
+  if (minutes < 1) return "همین حالا";
+  if (minutes < 60) return `${fa(minutes)} دقیقه پیش`;
+  if (minutes < 1440) return `${fa(Math.floor(minutes / 60))} ساعت پیش`;
+  return `${fa(Math.floor(minutes / 1440))} روز پیش`;
 }
