@@ -1,0 +1,96 @@
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { ArrowLeft, Bookmark, ExternalLink, FileUp, Sparkles, X } from 'lucide-react'
+import { day, digits, fa, hour, stateLabels, time, type Freight, type Verdict } from '../lib/freight'
+import { Status } from './Board'
+
+export function Modal({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {
+  const ref = useRef<HTMLDialogElement>(null)
+  useEffect(() => {
+    const element = ref.current!
+    element.showModal()
+    return () => element.close()
+  }, [])
+  return <dialog className="modal" ref={ref} onCancel={close} onClick={event => { if (event.target === ref.current) close() }}>
+    <div><div className="panel-heading"><h2>{title}</h2><button onClick={close} className="square" aria-label="بستن"><X/></button></div><div className="modal-content">{children}</div></div>
+  </dialog>
+}
+
+export async function request<T>(body?: object, signal?: AbortSignal): Promise<T> {
+  const response = await fetch('/api/monitor', body ? { method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json', 'X-Kashf': 'monitor' } } : { signal, cache: 'no-store' })
+  if (!response.headers.get('content-type')?.includes('application/json')) throw new Error('پاسخ سرور قابل دریافت نیست. دوباره تلاش کنید.')
+  const data = await response.json()
+  if (!response.ok) throw new Error(data.error || 'دریافت اطلاعات ناموفق بود.')
+  return data
+}
+
+type Entry = { text: string; published: number }
+export function InputForm({ submit, busy }: { submit: (entries: Entry[], file: boolean) => void; busy: boolean }) {
+  const [fileMode, setFileMode] = useState(false)
+  const [entries, setEntries] = useState<Entry[]>([])
+  const [error, setError] = useState('')
+  const [text, setText] = useState('')
+  const [date, setDate] = useState(() => new Date(Date.now() + 3.5 * hour).toISOString().slice(0,16))
+  async function read(file: File | undefined) {
+    setEntries([]); setError('')
+    if (!file) return
+    if (file.size > 5_000_000 || !file.name.toLowerCase().endsWith('.json')) { setError('فایل JSON حداکثر ۵ مگابایت مجاز است.'); return }
+    try {
+      const data = JSON.parse(await file.text())
+      if (!Array.isArray(data.messages)) throw new Error()
+      const list: Entry[] = []
+      for (const item of data.messages) {
+        const text = Array.isArray(item.text) ? item.text.map((part: string | { text: string }) => typeof part === 'string' ? part : part.text).join('') : item.text
+        const published = item.date_unixtime ? Number(item.date_unixtime) * 1000 : Date.parse(/(?:Z|[+-]\d\d:\d\d)$/.test(item.date) ? item.date : item.date + '+03:30')
+        if (typeof text === 'string' && text.trim() && text.length <= 5000 && published <= Date.now() && published > Date.now() - 31 * day) list.push({ text, published })
+      }
+      if (!list.length) throw new Error()
+      setEntries(list.sort((first,second) => second.published - first.published).slice(0,300))
+    } catch { setError('پیام متنی معتبر در ۳۱ روز اخیر پیدا نشد. خروجی JSON یک گفتگو را انتخاب کنید.') }
+  }
+  return <form className="stack" onSubmit={event => {
+    event.preventDefault()
+    const published = Date.parse(date + '+03:30')
+    if (!fileMode && (!text.trim() || !Number.isFinite(published) || published > Date.now() + 60000 || published < Date.now() - 31 * day)) { setError('متن و زمان انتشار معتبر در ۳۱ روز گذشته لازم است.'); return }
+    submit(fileMode ? entries : [{ text, published }], fileMode)
+  }}>
+    <div className="tabs">{['متن پیام','فایل تلگرام'].map((label,index) => <button key={label} type="button" className={fileMode === !!index ? 'chosen' : ''} onClick={() => { setFileMode(!!index); setError('') }}>{label}</button>)}</div>
+    {fileMode ? <><label className="upload"><FileUp/>خروجی یک گفتگو در Telegram Desktop<input required type="file" accept=".json" onChange={event => read(event.target.files?.[0])}/></label><p>حداکثر ۳۰۰ پیام متنی آخر در ۳۱ روز گذشته؛ زمان‌های بدون منطقه بر اساس تهران هستند.</p>{!!entries.length && <strong>{fa(entries.length)} پیام آمادهٔ بررسی است.</strong>}<label className="check"><input type="checkbox" required/>مجوز پردازش و ذخیرهٔ این پیام‌ها را دارم.</label></> : <>
+      <label>متن درخواست یا آگهی<textarea maxLength={5000} required rows={6} value={text} onChange={event => setText(event.target.value)} placeholder="مثال: فردا از تهران به اصفهان، ۲۴ تن میلگرد، تریلی کفی نیاز داریم."/></label>
+      <label>زمان انتشار به وقت تهران (میلادی)<input dir="ltr" type="datetime-local" value={date} required onChange={event => setDate(event.target.value)}/></label>
+    </>}
+    {error && <p role="alert">{error}</p>}<button className="primary" disabled={busy || (fileMode && !entries.length)}>{busy ? 'در حال پردازش…' : 'تحلیل و ثبت'}</button>
+  </form>
+}
+
+type DetailsProps = { item: Freight; sample: boolean; save: () => void; review: (verdict: Verdict, note: string) => void; busy: boolean }
+type History = { at: number; action: string; detail: string }
+export function Details({ item, sample, save, review, busy }: DetailsProps) {
+  const [note,setNote] = useState(item.note)
+  const [verdict,setVerdict] = useState<Verdict>(item.verdict)
+  const [history,setHistory] = useState<History[]>([])
+  const [opinion,setOpinion] = useState('')
+  const [consent,setConsent] = useState(false)
+  const [waiting,setWaiting] = useState(false)
+  useEffect(() => {
+    if (!sample) request<History[]>({ action: 'history', id: item.id }).then(setHistory).catch(() => setHistory([{ at: Date.now(), action: 'خطا در دریافت تاریخچه', detail: '' }]))
+  }, [item.id,sample])
+  async function consult() {
+    setWaiting(true)
+    try {
+      const result = await request<{ kind: 'demand' | 'supply' | 'unknown' | 'closed'; evidence: string }>({ action: 'opinion', id: item.id, permission: consent })
+      setOpinion(`${({ demand: 'درخواست حمل', supply: 'عرضه ناوگان', unknown: 'نامشخص', closed: 'بسته' })[result.kind]}؛ شاهد: «${result.evidence}»`)
+    } catch (error) { setOpinion((error as Error).message) } finally { setWaiting(false) }
+  }
+  return <div className="stack detail">
+    <div className="detail-top"><h2>{item.origin || 'نامشخص'}<ArrowLeft/>{item.destination || 'نامشخص'}</h2><Status item={item}/><button className="bare" onClick={save} aria-label="نشان کردن"><Bookmark fill={item.saved ? 'currentColor' : 'none'}/></button></div>
+    {sample && <p className="notice">این بار نمونه است. تغییرات آن فقط در این نمایش اعمال می‌شود.</p>}
+    <dl>{[['نوع بار',item.product], ['وزن',digits(item.weight)], ['ناوگان',item.vehicle], ['انتشار',time(item.published,true)], ['پایان اعتبار',time(item.expires,true)], ['امتیاز قواعد',`${fa(item.score)} از ۱۰۰`]].map(([term,value]) => <div key={term}><dt>{term}</dt><dd>{value || 'نامشخص'}</dd></div>)}</dl>
+    <div><h3>متن منبع · {item.sourceName}</h3><blockquote dir="auto">{item.text}</blockquote><div className="actions">{item.url && <a className="text-button" href={item.url} target="_blank" rel="noreferrer">مشاهده اصل پیام <ExternalLink/></a>}{item.phone && <a dir="ltr" className="text-button" href={`tel:${item.phone}`}>{item.phone}</a>}</div></div>
+    <div><h3>دلایل تشخیص</h3><ul>{item.reasons.map(reason => <li key={reason}>{reason}</li>)}{item.copies > 1 && <li>{fa(item.copies)} پیام مرتبط تجمیع شده است.</li>}</ul><p>امتیاز قواعد، احتمال قطعی در دسترس بودن بار نیست.</p></div>
+    {item.source === 'manual' && <details><summary>نظر دوم هوش مصنوعی</summary><label className="check"><input type="checkbox" checked={consent} onChange={event => setConsent(event.target.checked)}/>این متن از تلگرام نیست و اجازهٔ ارسال نسخهٔ پالایش‌شده به مدل را دارم.</label><button className="outline" disabled={!consent || waiting} onClick={consult}><Sparkles/>{waiting ? 'در حال بررسی…' : 'دریافت نظر مدل'}</button>{opinion && <p>{opinion}</p>}</details>}
+    <div className="stack review"><h3>نتیجهٔ بررسی انسانی</h3><select aria-label="تصمیم بررسی‌کننده" value={verdict || ''} onChange={event => setVerdict(event.target.value as Verdict || null)}>
+      <option value="">تشخیص خودکار</option><option value="active">تماس گرفتم؛ بار فعال است</option><option value="review">نیازمند بررسی</option><option value="closed">بسته یا لغوشده</option><option value="other">تقاضای حمل نیست</option>
+    </select><textarea rows={2} maxLength={500} value={note} onChange={event => setNote(event.target.value)} placeholder="یادداشت بررسی…"/><button className="primary" onClick={() => review(verdict,note)} disabled={busy}>ثبت نتیجه</button></div>
+    {!!history.length && <details><summary>سوابق بررسی و ویرایش</summary>{history.map((entry,index) => <p key={index}>{time(entry.at,true)} · {stateLabels[entry.action as keyof typeof stateLabels] || (entry.action === 'edit' ? 'متن قبلی' : entry.action === 'reset' ? 'بازگشت به قواعد' : entry.action)} — {entry.detail}</p>)}</details>}
+  </div>
+}
