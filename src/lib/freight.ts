@@ -10,8 +10,30 @@ export const stateLabels = {
 };
 export type State = keyof typeof stateLabels;
 export type Verdict = "active" | "closed" | "other" | "review" | null;
-export type TgClass =
-  "DEMAND_SHIPPER" | "DEMAND_BROKER" | "SUPPLY_OR_OTHER" | "NON_FA";
+export const tgClasses = [
+  "DEMAND_SHIPPER",
+  "DEMAND_BROKER",
+  "SUPPLY_OR_OTHER",
+  "NON_FA",
+] as const;
+export type TgClass = (typeof tgClasses)[number];
+export const tgClassLabels: Record<TgClass, string> = {
+  DEMAND_SHIPPER: "تقاضای صاحب بار",
+  DEMAND_BROKER: "تقاضای واسطه",
+  SUPPLY_OR_OTHER: "عرضه ناوگان یا سایر",
+  NON_FA: "غیرفارسی",
+};
+export type AiClassification = {
+  klass: TgClass;
+  confidence: number;
+  evidence: string;
+};
+export function isAmbiguousTelegram(item: { source: string; status: State }) {
+  return (
+    item.status === "review" &&
+    (item.source.startsWith("tg:") || item.source === "file")
+  );
+}
 export type ExtractedSummary = {
   origin: string;
   originText: string;

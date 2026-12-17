@@ -3,7 +3,7 @@ import { and, desc, eq } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "../../db/index";
 import { events, messages, sources } from "../../db/schema";
-import { day } from "../lib/freight";
+import { day, isAmbiguousTelegram } from "../lib/freight";
 import { channelInfo } from "../server/channels";
 import {
   channelId,
@@ -13,7 +13,7 @@ import {
   synchronize,
 } from "../server/monitor";
 import { hash } from "../server/detection";
-import { secondOpinion } from "../server/assistant";
+import { classifyTelegram, secondOpinion } from "../server/assistant";
 
 const key = z.string().min(1).max(130);
 const article = z.object({
@@ -37,6 +37,11 @@ const command = z.discriminatedUnion("action", [
   z.object({ action: z.literal("save"), id: key, saved: z.boolean() }),
   z.object({
     action: z.literal("opinion"),
+    id: key,
+    permission: z.literal(true),
+  }),
+  z.object({
+    action: z.literal("classify"),
     id: key,
     permission: z.literal(true),
   }),
@@ -126,6 +131,27 @@ async function perform(body: z.infer<typeof command>) {
       } catch {
         throw new InputError(
           "نظر مستند مدل دریافت نشد. نتیجهٔ قواعد همچنان در دسترس است.",
+        );
+      }
+    }
+    case "classify": {
+      const [row] = await db
+        .select()
+        .from(messages)
+        .where(eq(messages.id, body.id));
+      if (
+        !row ||
+        !isAmbiguousTelegram({
+          source: row.source,
+          status: row.verdict || row.analysis.status,
+        })
+      )
+        throw new InputError("این قابلیت فقط برای پیام‌های مبهم تلگرام است.");
+      try {
+        return await classifyTelegram(row.text);
+      } catch {
+        throw new InputError(
+          "دسته‌بندی هوش مصنوعی دریافت نشد. نتیجهٔ قواعد همچنان در دسترس است.",
         );
       }
     }

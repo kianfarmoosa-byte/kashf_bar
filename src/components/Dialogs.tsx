@@ -12,8 +12,11 @@ import {
   digits,
   fa,
   hour,
+  isAmbiguousTelegram,
   stateLabels,
+  tgClassLabels,
   time,
+  type AiClassification,
   type Freight,
   type Verdict,
 } from "../lib/freight";
@@ -249,6 +252,12 @@ export function Details({ item, sample, save, review, busy }: DetailsProps) {
   const [opinion, setOpinion] = useState("");
   const [consent, setConsent] = useState(false);
   const [waiting, setWaiting] = useState(false);
+  const [classification, setClassification] = useState<AiClassification | null>(
+    null,
+  );
+  const [classifyError, setClassifyError] = useState("");
+  const [classifyConsent, setClassifyConsent] = useState(false);
+  const [classifying, setClassifying] = useState(false);
   useEffect(() => {
     if (!sample)
       request<History[]>({ action: "history", id: item.id })
@@ -275,6 +284,24 @@ export function Details({ item, sample, save, review, busy }: DetailsProps) {
       setWaiting(false);
     }
   }
+  async function classify() {
+    setClassifying(true);
+    setClassifyError("");
+    try {
+      setClassification(
+        await request<AiClassification>({
+          action: "classify",
+          id: item.id,
+          permission: classifyConsent,
+        }),
+      );
+    } catch (error) {
+      setClassifyError((error as Error).message);
+    } finally {
+      setClassifying(false);
+    }
+  }
+  const ambiguousTelegram = !sample && isAmbiguousTelegram(item);
   return (
     <div className="stack detail">
       <div className="detail-top">
@@ -311,25 +338,82 @@ export function Details({ item, sample, save, review, busy }: DetailsProps) {
       {(item.klass || item.extracted) && (
         <div>
           <h3>دسته‌بندی و استخراج قواعد کشف‌بار</h3>
-          <dl>
+          <div className={ambiguousTelegram ? "classify-compare" : ""}>
+            <dl className="rule-class">
+              <div>
+                <dt>دستهٔ قواعد فعلی</dt>
+                <dd>{item.klass ? tgClassLabels[item.klass] : "نامشخص"}</dd>
+              </div>
+              <div>
+                <dt>اطمینان قواعد</dt>
+                <dd>
+                  {item.classConfidence != null
+                    ? `${fa(Math.round(item.classConfidence * 100))}٪`
+                    : "—"}
+                </dd>
+              </div>
+            </dl>
+            {ambiguousTelegram && (
+              <div className="ai-card">
+                <h4>دسته‌بندی JarvisAI</h4>
+                {classification ? (
+                  <>
+                    <dl>
+                      <div>
+                        <dt>دستهٔ پیشنهادی</dt>
+                        <dd>{tgClassLabels[classification.klass]}</dd>
+                      </div>
+                      <div>
+                        <dt>اطمینان مدل</dt>
+                        <dd>
+                          {fa(Math.round(classification.confidence * 100))}٪
+                        </dd>
+                      </div>
+                    </dl>
+                    <p
+                      className={
+                        classification.klass === item.klass ? "agree" : "differ"
+                      }
+                    >
+                      {classification.klass === item.klass
+                        ? "هم‌راستا با قواعد فعلی"
+                        : "متفاوت با قواعد فعلی"}
+                    </p>
+                    <p className="ai-evidence" dir="auto">
+                      شاهد از متن: «{classification.evidence}»
+                    </p>
+                  </>
+                ) : (
+                  <p>
+                    هنوز اجرا نشده است. نسخهٔ پالایش‌شده فقط با درخواست شما
+                    فرستاده می‌شود.
+                  </p>
+                )}
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={classifyConsent}
+                    onChange={(event) =>
+                      setClassifyConsent(event.target.checked)
+                    }
+                  />
+                  اجازهٔ ارسال نسخهٔ پالایش‌شدهٔ این پیام تلگرام به JarvisAI را
+                  دارم.
+                </label>
+                <button
+                  className="outline"
+                  disabled={!classifyConsent || classifying}
+                  onClick={classify}
+                >
+                  <Sparkles />
+                  {classifying ? "در حال دسته‌بندی…" : "دسته‌بندی با JarvisAI"}
+                </button>
+                {classifyError && <p role="alert">{classifyError}</p>}
+              </div>
+            )}
+          </div>
+          <dl className="extracted-fields">
             {[
-              [
-                "دستهٔ پیام",
-                (
-                  {
-                    DEMAND_SHIPPER: "تقاضای صاحب بار",
-                    DEMAND_BROKER: "تقاضای واسطه",
-                    SUPPLY_OR_OTHER: "عرضه ناوگان یا سایر",
-                    NON_FA: "غیرفارسی",
-                  } as Record<string, string>
-                )[item.klass || ""] || "نامشخص",
-              ],
-              [
-                "اطمینان قواعد",
-                item.classConfidence != null
-                  ? `${fa(Math.round(item.classConfidence * 100))}٪`
-                  : "—",
-              ],
               ["کالای استخراج‌شده", item.extracted?.commodityText || "—"],
               [
                 "وزن استخراج‌شده",

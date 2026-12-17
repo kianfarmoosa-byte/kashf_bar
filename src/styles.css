@@ -1211,6 +1211,65 @@ blockquote {
   margin: 7px 0;
   padding-inline-start: 20px;
 }
+.classify-compare {
+  display: grid;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+  gap: 12px;
+  align-items: start;
+}
+.rule-class {
+  grid-template-columns: 1fr 1fr;
+}
+.ai-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 13px;
+  border: 1px solid #cfe4df;
+  border-radius: 10px;
+  background: #f5fbfa;
+}
+.ai-card h4 {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--green);
+}
+.ai-card dl {
+  grid-template-columns: 1fr 1fr;
+  padding: 0;
+  background: transparent;
+}
+.ai-card .check {
+  margin: 0;
+  font-size: 12px;
+}
+.ai-card .outline {
+  align-self: flex-start;
+}
+.ai-card .agree,
+.ai-card .differ {
+  font-size: 12px;
+  font-weight: 600;
+}
+.ai-card .agree {
+  color: var(--green);
+}
+.ai-card .differ {
+  color: #b13c32;
+}
+.ai-evidence {
+  font-size: 12px;
+  color: #52647a;
+}
+.extracted-fields {
+  margin-top: 12px;
+}
+@media (max-width: 600px) {
+  .classify-compare {
+    grid-template-columns: 1fr;
+  }
+}
 .review {
   padding-top: 14px;
   border-top: 1px solid var(--line);
