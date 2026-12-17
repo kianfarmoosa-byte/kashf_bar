@@ -119,6 +119,15 @@ export function Dashboard({ initialTime }: { initialTime: number }) {
     sources: [],
   });
   const [mode, setMode] = useState<"auto" | "real" | "preview">("auto");
+
+  function mergeItems(previous: Freight[], incoming: Freight[]) {
+    const map = new Map<string, Freight>();
+    for (const item of previous) map.set(item.id, item);
+    for (const item of incoming) map.set(item.id, item);
+    return [...map.values()].sort(
+      (first, second) => second.published - first.published,
+    );
+  }
   const [changes, setChanges] = useState<Record<string, Partial<Freight>>>({});
   const [page, setPage] = useState<Page>("home");
   const [popup, setPopup] = useState<Popup>(null);
@@ -181,7 +190,17 @@ export function Dashboard({ initialTime }: { initialTime: number }) {
     )
       throw new Error("ساختار اطلاعات نامعتبر است.");
     if (version === sequence.current && !signal?.aborted) {
-      setSnapshot(data);
+      setSnapshot((previous) => {
+        const merged = mergeItems(previous.items, data.items);
+        const next: Snapshot = { ...data, items: merged };
+        try {
+          window.localStorage.setItem(
+            "kashf.snapshot.v1",
+            JSON.stringify(next),
+          );
+        } catch {}
+        return next;
+      });
       setReady(true);
       setFailure("");
     }
@@ -189,6 +208,22 @@ export function Dashboard({ initialTime }: { initialTime: number }) {
   }
   useEffect(() => {
     const controller = new AbortController();
+    try {
+      const cached = window.localStorage.getItem("kashf.snapshot.v1");
+      if (cached) {
+        const parsed = JSON.parse(cached) as Snapshot;
+        if (
+          Array.isArray(parsed.items) &&
+          Array.isArray(parsed.sources) &&
+          Number.isFinite(parsed.now)
+        ) {
+          setSnapshot(parsed);
+          setReady(true);
+        }
+      }
+      const savedMode = window.localStorage.getItem("kashf.mode.v1");
+      if (savedMode === "real" || savedMode === "preview") setMode(savedMode);
+    } catch {}
     const tick = () =>
       refresh(controller.signal).catch((error) => {
         if (!controller.signal.aborted) setFailure(error.message);
@@ -207,6 +242,11 @@ export function Dashboard({ initialTime }: { initialTime: number }) {
     const timer = setTimeout(() => setNotice(""), 5500);
     return () => clearTimeout(timer);
   }, [notice]);
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("kashf.mode.v1", mode);
+    } catch {}
+  }, [mode]);
   function show(next: Popup) {
     setError("");
     setPopup(next);

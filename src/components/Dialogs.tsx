@@ -253,7 +253,17 @@ export function Details({ item, sample, save, review, busy }: DetailsProps) {
   const [consent, setConsent] = useState(false);
   const [waiting, setWaiting] = useState(false);
   const [classification, setClassification] = useState<AiClassification | null>(
-    null,
+    () => {
+      if (typeof window === "undefined") return null;
+      try {
+        const raw = window.localStorage.getItem("kashf.classifications.v1");
+        if (raw) {
+          const map = JSON.parse(raw) as Record<string, AiClassification>;
+          if (map && map[item.id]) return map[item.id];
+        }
+      } catch {}
+      return null;
+    },
   );
   const [classifyError, setClassifyError] = useState("");
   const [classifyConsent, setClassifyConsent] = useState(false);
@@ -288,13 +298,23 @@ export function Details({ item, sample, save, review, busy }: DetailsProps) {
     setClassifying(true);
     setClassifyError("");
     try {
-      setClassification(
-        await request<AiClassification>({
-          action: "classify",
-          id: item.id,
-          permission: classifyConsent,
-        }),
-      );
+      const result = await request<AiClassification>({
+        action: "classify",
+        id: item.id,
+        permission: classifyConsent,
+      });
+      setClassification(result);
+      try {
+        const raw = window.localStorage.getItem("kashf.classifications.v1");
+        const map = raw
+          ? (JSON.parse(raw) as Record<string, AiClassification>)
+          : {};
+        map[item.id] = result;
+        window.localStorage.setItem(
+          "kashf.classifications.v1",
+          JSON.stringify(map),
+        );
+      } catch {}
     } catch (error) {
       setClassifyError((error as Error).message);
     } finally {
