@@ -316,10 +316,12 @@ export function Dashboard({ initialTime }: { initialTime: number }) {
       <header className="top">
         <div className="wrap top-inner">
           <button className="brand" onClick={() => navigate("home")}>
-            <img src="/favicon.svg" width="42" height="42" alt="" />
-            <strong>
-              کشف<span>‌بار</span>
-            </strong>
+            <img
+              src="/asana-logistics-logo.svg"
+              width="152"
+              height="64"
+              alt="ASANA Logistics"
+            />
           </button>
           <nav>
             {navigation.map(([key, label, Icon]) => (
