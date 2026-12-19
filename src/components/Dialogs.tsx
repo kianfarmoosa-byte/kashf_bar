@@ -268,6 +268,28 @@ export function Details({ item, sample, save, review, busy }: DetailsProps) {
   const [classifyError, setClassifyError] = useState("");
   const [classifyConsent, setClassifyConsent] = useState(false);
   const [classifying, setClassifying] = useState(false);
+  const [enrichConsent, setEnrichConsent] = useState(false);
+  const [enriching, setEnriching] = useState(false);
+  const [enrichError, setEnrichError] = useState("");
+  const [aiData, setAiData] = useState<{
+    labels?: string[];
+    intent?: string;
+    intentConfidence?: number;
+    language?: string;
+    translation?: string;
+    anomaly?: { isAnomaly: boolean; reason: string; severity: string };
+  } | null>(
+    item.aiEnriched
+      ? {
+          labels: item.aiLabels,
+          intent: item.aiIntent,
+          intentConfidence: item.aiIntentConfidence,
+          language: item.aiLanguage,
+          translation: item.aiTranslation,
+          anomaly: item.aiAnomaly,
+        }
+      : null,
+  );
   useEffect(() => {
     if (!sample)
       request<History[]>({ action: "history", id: item.id })
@@ -319,6 +341,25 @@ export function Details({ item, sample, save, review, busy }: DetailsProps) {
       setClassifyError((error as Error).message);
     } finally {
       setClassifying(false);
+    }
+  }
+  async function enrich() {
+    setEnriching(true);
+    setEnrichError("");
+    try {
+      const result = await request<{
+        labels: string[];
+        intent: string;
+        intentConfidence: number;
+        language: string;
+        translation: string;
+        anomaly: { isAnomaly: boolean; reason: string; severity: string };
+      }>({ action: "ai-enrich", id: item.id, permission: enrichConsent });
+      setAiData(result);
+    } catch (error) {
+      setEnrichError((error as Error).message);
+    } finally {
+      setEnriching(false);
     }
   }
   const ambiguousTelegram = !sample && isAmbiguousTelegram(item);
@@ -474,6 +515,65 @@ export function Details({ item, sample, save, review, busy }: DetailsProps) {
           </dl>
         </div>
       )}
+      <div>
+        <h3>غنی‌سازی هوش مصنوعی</h3>
+        {aiData ? (
+          <dl className="extracted-fields">
+            <div>
+              <dt>برچسب‌ها</dt>
+              <dd>{aiData.labels?.join("، ") || "—"}</dd>
+            </div>
+            <div>
+              <dt>نیت</dt>
+              <dd>
+                {aiData.intent || "—"}
+                {aiData.intentConfidence != null
+                  ? ` (${fa(Math.round(aiData.intentConfidence * 100))}٪)`
+                  : ""}
+              </dd>
+            </div>
+            <div>
+              <dt>زبان</dt>
+              <dd>{aiData.language || "—"}</dd>
+            </div>
+            {aiData.translation && (
+              <div>
+                <dt>ترجمه</dt>
+                <dd dir="auto">{aiData.translation}</dd>
+              </div>
+            )}
+            <div>
+              <dt>ناهنجاری</dt>
+              <dd>
+                {aiData.anomaly
+                  ? aiData.anomaly.isAnomaly
+                    ? `${aiData.anomaly.severity}: ${aiData.anomaly.reason}`
+                    : "ندارد"
+                  : "—"}
+              </dd>
+            </div>
+          </dl>
+        ) : (
+          <p>هنوز غنی‌سازی نشده است.</p>
+        )}
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={enrichConsent}
+            onChange={(e) => setEnrichConsent(e.target.checked)}
+          />
+          اجازهٔ ارسال نسخهٔ پالایش‌شدهٔ این پیام به JarvisAI را دارم.
+        </label>
+        <button
+          className="outline"
+          disabled={!enrichConsent || enriching || sample}
+          onClick={enrich}
+        >
+          <Sparkles />
+          {enriching ? "در حال غنی‌سازی…" : "غنی‌سازی با JarvisAI"}
+        </button>
+        {enrichError && <p role="alert">{enrichError}</p>}
+      </div>
       <div>
         <h3>متن منبع · {item.sourceName}</h3>
         <blockquote dir="auto">{item.text}</blockquote>

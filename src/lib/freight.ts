@@ -70,6 +70,17 @@ export type Analysis = {
   klass?: TgClass;
   classConfidence?: number;
   extracted?: ExtractedSummary;
+  aiLabels?: TgClass[];
+  aiIntent?: "demand" | "supply" | "inquiry" | "closed" | "unknown";
+  aiIntentConfidence?: number;
+  aiLanguage?: string;
+  aiTranslation?: string;
+  aiAnomaly?: {
+    isAnomaly: boolean;
+    reason: string;
+    severity: "low" | "medium" | "high";
+  };
+  aiEnriched?: boolean;
 };
 export type Source = {
   id: string;
@@ -90,6 +101,9 @@ export type Source = {
   posts?: number;
   demand?: number;
   lastPost?: number | null;
+  reliability?: number | null;
+  spamCount?: number;
+  discovered?: boolean;
 };
 export type RecordItem = {
   id: string;

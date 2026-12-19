@@ -19,6 +19,9 @@ type Props = {
   add: () => void;
   sync: (id: string) => void;
   signals: () => void;
+  discover?: () => void;
+  discovered?: { username: string; mentions: number }[];
+  addDiscovered?: (username: string) => void;
 };
 export function Sources({
   list,
@@ -28,6 +31,9 @@ export function Sources({
   add,
   sync,
   signals,
+  discover,
+  discovered,
+  addDiscovered,
 }: Props) {
   const [search, setSearch] = useState("");
   const [state, setState] = useState("all");
@@ -117,6 +123,57 @@ export function Sources({
           <p role="alert">شناسهٔ کانال نامعتبر یا از قبل فعال است.</p>
         )}
       </section>
+      {discovered && discovered.length > 0 && (
+        <section className="panel discovered-channels">
+          <div className="panel-heading">
+            <h2>کانال‌های کشف‌شده</h2>
+          </div>
+          <div className="scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>شناسه</th>
+                  <th>تعداد اشاره</th>
+                  <th>افزودن</th>
+                </tr>
+              </thead>
+              <tbody>
+                {discovered
+                  .filter(
+                    (candidate) =>
+                      !list.some(
+                        (source) => source.id === "tg:" + candidate.username,
+                      ),
+                  )
+                  .map((candidate) => (
+                    <tr key={candidate.username}>
+                      <td dir="ltr">@{candidate.username}</td>
+                      <td>{fa(candidate.mentions)}</td>
+                      <td>
+                        <button
+                          className="primary"
+                          disabled={busy}
+                          onClick={() =>
+                            addDiscovered && addDiscovered(candidate.username)
+                          }
+                        >
+                          <Plus />
+                          افزودن و فعال‌سازی
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+              </tbody>
+            </table>
+          </div>
+          {discovered.filter(
+            (candidate) =>
+              !list.some((source) => source.id === "tg:" + candidate.username),
+          ).length === 0 && (
+            <div className="empty">همهٔ کانال‌های کشف‌شده اضافه شده‌اند.</div>
+          )}
+        </section>
+      )}
       <section className="panel sources">
         <div className="panel-heading">
           <h2>
@@ -166,6 +223,12 @@ export function Sources({
             <FileUp />
             ورود پیام یا فایل
           </button>
+          {discover && (
+            <button className="outline" onClick={discover} disabled={busy}>
+              <Search />
+              کشف کانال‌های جدید
+            </button>
+          )}
         </div>
         <div className="scroll">
           <table>
@@ -224,6 +287,14 @@ export function Sources({
                                 .filter(Boolean)
                                 .join(" · ")}
                               {archive}
+                              {source.reliability != null && (
+                                <span className="reliability">
+                                  اعتماد: {fa(source.reliability)}
+                                </span>
+                              )}
+                              {source.discovered && (
+                                <span className="discovered">کشف‌شده</span>
+                              )}
                             </div>
                           )}
                         </div>

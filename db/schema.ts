@@ -36,6 +36,10 @@ export const sources = pgTable("sources", {
   posts: integer().notNull().default(0),
   demand: integer().notNull().default(0),
   lastPost: millis("last_post"),
+  // Source monitoring additions
+  reliability: real(),
+  spamCount: integer("spam_count").notNull().default(0),
+  discovered: boolean().notNull().default(false),
 });
 
 export const messages = pgTable(
@@ -81,6 +85,9 @@ export const telegramPosts = pgTable(
     fields: jsonb().$type<ExtractedFields | null>(),
     ingested: boolean().notNull().default(false),
     fetched: millis("fetched").notNull(),
+    // Source monitoring additions
+    spam: boolean().notNull().default(false),
+    translation: text(),
   },
   (table) => [
     index("telegram_posts_source_idx").on(table.source, table.published),

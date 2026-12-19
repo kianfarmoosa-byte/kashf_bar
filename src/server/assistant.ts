@@ -35,7 +35,7 @@ export function sanitizeForModel(text: string) {
     .replace(/\S+@\S+|https?:\/\/\S+|@\w+/g, "[تماس]");
 }
 
-async function askJarvis(
+export async function askJarvis(
   model: string,
   input: string,
   signal: AbortSignal,
@@ -120,7 +120,7 @@ export function parseAiClassification(
   };
 }
 
-async function requestWithFallback<T>(
+export async function requestWithFallback<T>(
   input: string,
   instructions: string,
   validate: (raw: string) => T,

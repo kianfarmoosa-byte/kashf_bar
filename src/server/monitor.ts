@@ -5,6 +5,10 @@ import { events, messages, sources, telegramPosts } from "../../db/schema";
 import { day, hour, type RecordItem, type Source } from "../lib/freight";
 import { catalog, channelInfo } from "./channels";
 import { classifyRules } from "./classifier";
+import { detectSpam } from "./spam";
+export { detectSpam, isBotUsername, spamScore } from "./spam";
+export { discoverChannels, discoverFromPosts } from "./discovery";
+import { detectLanguage } from "./ai";
 import { analyze, consolidate, hash } from "./detection";
 import {
   noPreviewReason,
@@ -19,6 +23,23 @@ const feeds: Record<string, string> = {
   times: "https://www.tehrantimes.com/rss/tp/697",
 };
 export const channelId = /^tg:[a-z0-9_]{5,32}$/;
+
+export function computeReliability(
+  source: Source,
+  posts: number,
+  demand: number,
+  spam: number,
+): number {
+  let score = 50;
+  if (posts > 0) score += (demand / posts) * 30;
+  score -= (spam / Math.max(posts, 1)) * 20;
+  if (source.error) score -= 15;
+  if (source.subscribers) {
+    score += Math.min(10, Math.log10(source.subscribers + 1) * 2);
+  }
+  if (posts === 0 && source.checked) score -= 10;
+  return Math.max(0, Math.min(100, Math.round(score)));
+}
 export class InputError extends Error {}
 export type Entry = Pick<
   RecordItem,
@@ -358,10 +379,12 @@ async function collectTelegram(source: Source) {
     .sort((a, b) => a.msgId - b.msgId)
     .map((post) => {
       const classification = classifyRules(post.text);
+      const spamResult = detectSpam(post.text);
       const eligible =
         Boolean(post.text.trim()) &&
         post.published <= now + 60000 &&
-        post.published > now - RETENTION_DAYS * day;
+        post.published > now - RETENTION_DAYS * day &&
+        !spamResult.isSpam;
       return {
         id: `${source.id}:${post.msgId}`,
         source: source.id,
@@ -386,8 +409,21 @@ async function collectTelegram(source: Source) {
         fields: classification.fields,
         ingested: eligible,
         fetched: fetchedAt,
+        spam: spamResult.isSpam,
+        translation: null as string | null,
       };
     });
+  const foreign = !(source.language || "").includes("فارسی");
+  if (foreign) {
+    for (const row of saved) {
+      try {
+        const lang = await detectLanguage(row.text);
+        row.translation = lang.translation || null;
+      } catch {
+        row.translation = null;
+      }
+    }
+  }
   for (const row of saved) {
     await db
       .insert(telegramPosts)
@@ -415,6 +451,8 @@ async function collectTelegram(source: Source) {
           fields: row.fields,
           ingested: row.ingested,
           fetched: row.fetched,
+          spam: row.spam,
+          translation: row.translation,
         },
       });
   }
@@ -440,6 +478,7 @@ async function collectTelegram(source: Source) {
       posts: sql<number>`count(*)::int`,
       demand: sql<number>`(count(*) filter (where ${telegramPosts.klass} like 'DEMAND%'))::int`,
       lastPost: sql<string>`coalesce(max(${telegramPosts.published}), 0)::text`,
+      spam: sql<number>`(count(*) filter (where ${telegramPosts.spam} = true))::int`,
     })
     .from(telegramPosts)
     .where(eq(telegramPosts.source, source.id));
@@ -459,6 +498,13 @@ async function collectTelegram(source: Source) {
       posts: Number(stats?.posts || 0),
       demand: Number(stats?.demand || 0),
       lastPost: Number(stats?.lastPost || 0) || null,
+      spamCount: Number(stats?.spam || 0),
+      reliability: computeReliability(
+        source,
+        Number(stats?.posts || 0),
+        Number(stats?.demand || 0),
+        Number(stats?.spam || 0),
+      ),
       due: gap || !backfillDone ? now + 2 * 60000 : now + 15 * 60000,
     })
     .where(eq(sources.id, source.id));

@@ -11,6 +11,7 @@ import {
   Plus,
   Radio,
   RefreshCw,
+  Sparkles,
   Truck,
 } from "lucide-react";
 import {
@@ -28,6 +29,7 @@ import { RouteMap } from "./RouteMap";
 import { Board, download, matchSearch, Signals } from "./Board";
 import { Sources } from "./Sources";
 import { Details, InputForm, Modal, request } from "./Dialogs";
+import { Insights } from "./Insights";
 function Report() {
   return (
     <div className="stack report">
@@ -106,8 +108,9 @@ const navigation = [
   ["list", "تقاضاهای بار", Truck],
   ["sources", "منابع پایش", Radio],
   ["saved", "نشان‌شده‌ها", Bookmark],
+  ["insights", "بینش AI", Sparkles],
 ] as const;
-type Page = (typeof navigation)[number][0] | "market";
+type Page = (typeof navigation)[number][0] | "market" | "insights";
 type Popup =
   "details" | "input" | "report" | "alerts" | "enable" | "mode" | null;
 type SyncResult = { count: number; checked: number; errors: number };
@@ -141,6 +144,9 @@ export function Dashboard({ initialTime }: { initialTime: number }) {
   const [notice, setNotice] = useState("");
   const [failure, setFailure] = useState("");
   const [ready, setReady] = useState(false);
+  const [discoveredCandidates, setDiscoveredCandidates] = useState<
+    { username: string; mentions: number }[]
+  >([]);
   const sequence = useRef(0);
   const { now, sources } = snapshot;
   const real = useMemo(
@@ -178,6 +184,7 @@ export function Dashboard({ initialTime }: { initialTime: number }) {
     saved: "نشان‌شده‌ها",
     sources: "مدیریت منابع پایش",
     market: "پایش بازار",
+    insights: "بینش هوش مصنوعی",
   }[page];
 
   async function refresh(signal?: AbortSignal) {
@@ -276,6 +283,34 @@ export function Dashboard({ initialTime }: { initialTime: number }) {
       setBusy(false);
     }
   }
+  function discover() {
+    run(async () => {
+      const result = await request<{
+        candidates: { username: string; mentions: number }[];
+      }>({
+        action: "discover-channels",
+      });
+      setDiscoveredCandidates(result.candidates || []);
+      await refresh();
+      setNotice(
+        result.candidates?.length
+          ? `${fa(result.candidates.length)} کانال جدید کشف شد.`
+          : "کانال جدیدی کشف نشد.",
+      );
+    });
+  }
+  function addDiscovered(username: string) {
+    const source = {
+      id: "tg:" + username,
+      name: "@" + username,
+      checked: null,
+      enabled: false,
+      error: "",
+      count: 0,
+      discovered: true,
+    } as Source;
+    enable(source);
+  }
   function sync(id?: string) {
     run(async () => {
       const result = await request<SyncResult>({ action: "sync", id });
@@ -299,6 +334,7 @@ export function Dashboard({ initialTime }: { initialTime: number }) {
         id: source.id,
         enabled: !source.enabled,
         permission: permitted,
+        discovered: source.discovered === true,
       });
       await refresh();
       show(null);
@@ -534,12 +570,17 @@ export function Dashboard({ initialTime }: { initialTime: number }) {
             add={add}
             sync={sync}
             signals={() => navigate("market")}
+            discover={discover}
+            discovered={discoveredCandidates}
+            addDiscovered={addDiscovered}
           />
         ) : page === "market" ? (
           <Signals
             rows={snapshot.items.filter((item) => item.status === "signal")}
             now={now}
           />
+        ) : page === "insights" ? (
+          <Insights />
         ) : (
           <Board
             key={page}
