@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, inArray, lte, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, lte, or, sql } from "drizzle-orm";
 import { load } from "cheerio";
 import { db } from "../../db/index";
 import { events, messages, sources, telegramPosts } from "../../db/schema";
@@ -124,14 +124,7 @@ export async function snapshot() {
       .select()
       .from(sources)
       .orderBy(desc(sources.enabled), desc(sources.checked), asc(sources.name)),
-    db
-      .select()
-      .from(messages)
-      .where(
-        or(gt(messages.published, now - 31 * day), eq(messages.saved, true)),
-      )
-      .orderBy(desc(messages.saved), desc(messages.published))
-      .limit(3001),
+    db.select().from(messages).orderBy(desc(messages.published)).limit(3001),
   ]);
   return {
     now,

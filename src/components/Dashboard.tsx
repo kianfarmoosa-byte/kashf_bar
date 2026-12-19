@@ -150,7 +150,10 @@ export function Dashboard({ initialTime }: { initialTime: number }) {
   const sequence = useRef(0);
   const { now, sources } = snapshot;
   const real = useMemo(
-    () => snapshot.items.filter((item) => item.status !== "signal"),
+    () =>
+      snapshot.items
+        .filter((item) => item.status !== "signal")
+        .sort((first, second) => second.published - first.published),
     [snapshot],
   );
   const sample =
@@ -171,7 +174,7 @@ export function Dashboard({ initialTime }: { initialTime: number }) {
   const failed = sources.filter((source) => source.enabled && source.error);
   const visible = rows.filter((item) =>
     page === "home"
-      ? ["active", "review"].includes(item.status)
+      ? item.status !== "signal"
       : (page !== "saved" || item.saved) &&
         matches(item, filter, clock) &&
         (!scope || scope === item.scope) &&

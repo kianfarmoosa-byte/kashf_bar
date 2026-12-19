@@ -123,7 +123,7 @@ export function Board({
   add,
   saved,
 }: BoardProps) {
-  const [limit, setLimit] = useState(30);
+  const [limit, setLimit] = useState(compact ? 10 : 30);
   return (
     <section className="panel board">
       <div className="panel-heading">
@@ -190,7 +190,7 @@ export function Board({
             </tr>
           </thead>
           <tbody>
-            {rows.slice(0, compact ? 7 : limit).map((item) => (
+            {rows.slice(0, limit).map((item) => (
               <tr key={item.id} onClick={() => open(item)}>
                 <td>
                   <button className="route-link">
@@ -269,7 +269,7 @@ export function Board({
           )}
         </div>
       )}
-      {!compact && rows.length > limit && (
+      {rows.length > limit && (
         <button className="more" onClick={() => setLimit(limit + 30)}>
           نمایش موارد بیشتر
         </button>
