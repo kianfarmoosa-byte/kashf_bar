@@ -2,13 +2,20 @@ import { and, asc, desc, eq, inArray, lte, or, sql } from "drizzle-orm";
 import { load } from "cheerio";
 import { db } from "../../db/index";
 import { events, messages, sources, telegramPosts } from "../../db/schema";
-import { day, hour, type RecordItem, type Source } from "../lib/freight";
+import {
+  day,
+  extractionAlerts,
+  hour,
+  monitorRunHealthAlert,
+  type Source,
+} from "../lib/sources";
 import { catalog, channelInfo } from "./channels";
 import { classifyRules } from "./classifier";
 import { detectSpam } from "./spam";
 export { detectSpam, isBotUsername, spamScore } from "./spam";
 export { discoverChannels, discoverFromPosts } from "./discovery";
 import { detectLanguage } from "./ai";
+import { backupData, restoreData } from "./backup";
 import { analyze, consolidate, hash } from "./detection";
 import {
   noPreviewReason,
@@ -17,12 +24,60 @@ import {
   type PreviewInfo,
   type TelegramPost,
 } from "./telegram";
+import {
+  advanceBaleCursor,
+  applyBaleHistoryPage,
+  BaleError,
+  baleCatalog,
+  baleIssueMessage,
+  fetchBaleHistory,
+  fetchBalePreview,
+} from "./bale";
 
 const feeds: Record<string, string> = {
   mehr: "https://www.mehrnews.com/rss/tp/25",
   times: "https://www.tehrantimes.com/rss/tp/697",
 };
 export const channelId = /^tg:[a-z0-9_]{5,32}$/;
+export const baleId = /^ble:[a-z0-9_]{5,32}$/;
+const isChannelSource = (id: string) => channelId.test(id) || baleId.test(id);
+
+export function retryDelay(sourceId: string, error: string, retryAfter = 0) {
+  if (retryAfter > 0) return retryAfter;
+  if (error.startsWith("دریافت تاریخچهٔ بله")) return 15 * 60000;
+  return isChannelSource(sourceId) ? hour : 45 * 60000;
+}
+
+export async function validateSource(id: string) {
+  if (baleId.test(id)) {
+    const username = id.slice(4);
+    let preview;
+    try {
+      preview = await fetchBalePreview(username);
+    } catch (failure) {
+      throw new InputError(
+        failure instanceof BaleError
+          ? failure.message
+          : "پیش‌نمایش عمومی این کانال یا گروه بله در دسترس نیست.",
+      );
+    }
+    if (preview.issue) throw new InputError(baleIssueMessage(preview.issue));
+    if (!preview.info && !preview.posts.length)
+      throw new InputError(
+        "پیش‌نمایش عمومی این کانال یا گروه بله در دسترس نیست.",
+      );
+    return;
+  }
+  if (channelId.test(id)) {
+    const username = id.slice(3);
+    const html = await fetchPage(
+      `https://t.me/s/${encodeURIComponent(username)}`,
+    );
+    const parsed = parsePreview(html, username);
+    if (!parsed.info.title && !parsed.posts.length)
+      throw new InputError("کانال تلگرام پیدا نشد یا عمومی نیست.");
+  }
+}
 
 export function computeReliability(
   source: Source,
@@ -41,10 +96,13 @@ export function computeReliability(
   return Math.max(0, Math.min(100, Math.round(score)));
 }
 export class InputError extends Error {}
-export type Entry = Pick<
-  RecordItem,
-  "source" | "id" | "url" | "published" | "text"
->;
+export type Entry = {
+  source: string;
+  id: string;
+  url: string;
+  published: number;
+  text: string;
+};
 
 // Telegram web collector settings, adapted from kashfe_bar/freightmvp/telegram.py for a
 // scheduled server job: small page budgets per run, resumable cursors in the sources row.
@@ -84,6 +142,21 @@ async function setup() {
       .values(channels.slice(start, start + 60))
       .onConflictDoNothing();
   }
+  const baleChannels = baleCatalog
+    .filter((channel) => !have.has(`ble:${channel.username}`))
+    .map((channel) => ({
+      id: `ble:${channel.username}`,
+      name: channel.name,
+      enabled: false,
+      due: 0,
+      section: channel.section,
+      category: channel.category,
+      language: "فارسی - ایران",
+      declaredType: "کانال",
+      note: "منبع بله",
+    }));
+  if (baleChannels.length)
+    await db.insert(sources).values(baleChannels).onConflictDoNothing();
   // Fill catalogue metadata for channels that were inserted by an earlier version.
   const missingMeta = await db
     .select({ id: sources.id })
@@ -108,10 +181,14 @@ async function setup() {
 
 export async function initialize() {
   if (!ready) {
-    ready = setup().catch((error) => {
-      ready = null;
-      throw error;
-    });
+    ready = setup()
+      .then(async () => {
+        await restoreData();
+      })
+      .catch((error) => {
+        ready = null;
+        throw error;
+      });
   }
   await ready;
 }
@@ -119,18 +196,30 @@ export async function initialize() {
 export async function snapshot() {
   await initialize();
   const now = Date.now();
-  const [list, records] = await Promise.all([
+  const [list, records, lastRunRow] = await Promise.all([
     db
       .select()
       .from(sources)
       .orderBy(desc(sources.enabled), desc(sources.checked), asc(sources.name)),
     db.select().from(messages).orderBy(desc(messages.published)).limit(3001),
+    db
+      .select()
+      .from(events)
+      .where(eq(events.action, "synchronize"))
+      .orderBy(desc(events.at))
+      .limit(1),
   ]);
+  const lastRun = lastRunRow[0]?.at ?? null;
+  const alerts = extractionAlerts(list, now);
+  const monitorAlert = monitorRunHealthAlert(lastRun, now);
+  if (monitorAlert) alerts.push(monitorAlert);
   return {
     now,
+    lastRun,
     sources: list,
     items: consolidate(records.slice(0, 3000), list, now),
     truncated: records.length > 3000,
+    alerts,
   };
 }
 
@@ -505,8 +594,216 @@ async function collectTelegram(source: Source) {
   return { count, seen: state.seen.size };
 }
 
-async function collect(source: Source) {
+// ------------------------------------------------------------------ Bale public web collector
+async function collectBale(source: Source) {
+  const username = source.id.slice(4);
+  const state = new Map<number, TelegramPost>();
+  const now = Date.now();
+  const cutoff = now - RETENTION_DAYS * day;
+  let first;
+  try {
+    first = await fetchBalePreview(username);
+  } catch (failure) {
+    throw new InputError(
+      failure instanceof BaleError
+        ? failure.message
+        : "دریافت از بله ناموفق بود. دوباره تلاش کنید.",
+    );
+  }
+  if (first.issue) throw new InputError(baleIssueMessage(first.issue));
+  if (!first.info && !first.posts.length)
+    throw new InputError(
+      "پیش‌نمایش عمومی این کانال یا گروه بله در دسترس نیست.",
+    );
+  if (first.info?.isGroup && !first.posts.length)
+    throw new InputError("پیش‌نمایش وب این گروه بله باز نیست یا عمومی نیست.");
+  for (const post of first.posts) state.set(post.msgId, post);
+
+  let hi = source.hiMark ?? null;
+  let lo = source.loMark ?? null;
+  let backfillDone = Boolean(source.backfillDone);
+  const previewCursor = advanceBaleCursor(
+    { hiMark: hi, loMark: lo, backfillDone },
+    first.posts,
+    cutoff,
+  );
+  hi = previewCursor.hiMark;
+  lo = previewCursor.loMark;
+  backfillDone = previewCursor.backfillDone;
+
+  // Backfill: one older page per run through the same public history endpoint
+  // that the ble.ir preview uses, down to the 31-day window. Any failure is kept
+  // in the source error so it shows up as an alert instead of passing silently.
+  let historyError = "";
+  if (!backfillDone && lo !== null && first.info) {
+    for (let page = 0; page < BACKFILL_MAX_PAGES; page++) {
+      const requestDate = lo;
+      if (requestDate === null) break;
+      let history: TelegramPost[] = [];
+      try {
+        history = await fetchBaleHistory(
+          first.info.peer,
+          requestDate,
+          username,
+        );
+      } catch (failure) {
+        historyError =
+          failure instanceof BaleError
+            ? `دریافت تاریخچهٔ بله ناموفق بود: ${failure.message}`
+            : "دریافت تاریخچهٔ بله ناموفق بود. دوباره تلاش کنید.";
+        break;
+      }
+      const result = applyBaleHistoryPage(
+        { hiMark: hi, loMark: lo, backfillDone },
+        requestDate,
+        history,
+        cutoff,
+      );
+      for (const post of result.older) state.set(post.msgId, post);
+      hi = result.cursor.hiMark;
+      lo = result.cursor.loMark;
+      backfillDone = result.cursor.backfillDone;
+      if (result.done || !result.older.length) break;
+    }
+  }
+
+  const fetchedAt = Date.now();
+  const saved = [...state.values()]
+    .sort((a, b) => a.published - b.published)
+    .map((post) => {
+      const classification = classifyRules(post.text);
+      const spamResult = detectSpam(post.text);
+      const eligible =
+        Boolean(post.text.trim()) &&
+        post.published <= now + 60000 &&
+        post.published > cutoff &&
+        !spamResult.isSpam;
+      return {
+        id: `${source.id}:${post.msgId}`,
+        source: source.id,
+        msgId: post.msgId,
+        published: post.published,
+        date: post.date,
+        text: post.text,
+        mediaType: post.mediaType,
+        media: post.media,
+        links: post.links,
+        hashtags: post.hashtags,
+        views: post.views,
+        forwards: post.forwards,
+        replies: post.replies,
+        author: post.author,
+        forwardedFrom: post.forwardedFrom,
+        replyTo: post.replyTo,
+        edited: post.edited,
+        url: post.url,
+        klass: classification.klass,
+        confidence: classification.confidence,
+        fields: classification.fields,
+        ingested: eligible,
+        fetched: fetchedAt,
+        spam: spamResult.isSpam,
+        translation: null as string | null,
+      };
+    });
+  for (const row of saved) {
+    await db
+      .insert(telegramPosts)
+      .values(row)
+      .onConflictDoUpdate({
+        target: telegramPosts.id,
+        set: {
+          published: row.published,
+          date: row.date,
+          text: row.text,
+          mediaType: row.mediaType,
+          media: row.media,
+          links: row.links,
+          hashtags: row.hashtags,
+          views: row.views,
+          forwards: row.forwards,
+          replies: row.replies,
+          author: row.author,
+          forwardedFrom: row.forwardedFrom,
+          replyTo: row.replyTo,
+          edited: row.edited,
+          url: row.url,
+          klass: row.klass,
+          confidence: row.confidence,
+          fields: row.fields,
+          ingested: row.ingested,
+          fetched: row.fetched,
+          spam: row.spam,
+          translation: row.translation,
+        },
+      });
+  }
+
+  const entries: Entry[] = saved
+    .filter(
+      (row) =>
+        row.text.trim() &&
+        row.published <= now + 60000 &&
+        row.published > cutoff,
+    )
+    .map((row) => ({
+      id: row.id,
+      source: source.id,
+      url: row.url,
+      published: row.published,
+      text: row.text,
+    }));
+  const count = await ingest(entries);
+  const [stats] = await db
+    .select({
+      posts: sql<number>`count(*)::int`,
+      demand: sql<number>`(count(*) filter (where ${telegramPosts.klass} like 'DEMAND%'))::int`,
+      lastPost: sql<string>`coalesce(max(${telegramPosts.published}), 0)::text`,
+      spam: sql<number>`(count(*) filter (where ${telegramPosts.spam} = true))::int`,
+    })
+    .from(telegramPosts)
+    .where(eq(telegramPosts.source, source.id));
+  const title = first.info?.title || source.name;
+  await db
+    .update(sources)
+    .set({
+      name: title,
+      checked: now,
+      error: historyError,
+      count: state.size,
+      subscribers: first.info?.subscribers ?? source.subscribers ?? null,
+      hiMark: hi,
+      loMark: lo,
+      backfillDone,
+      posts: Number(stats?.posts || 0),
+      demand: Number(stats?.demand || 0),
+      lastPost: Number(stats?.lastPost || 0) || null,
+      spamCount: Number(stats?.spam || 0),
+      reliability: computeReliability(
+        source,
+        Number(stats?.posts || 0),
+        Number(stats?.demand || 0),
+        Number(stats?.spam || 0),
+      ),
+      due: !backfillDone ? now + 2 * 60000 : now + 15 * 60000,
+    })
+    .where(eq(sources.id, source.id));
+  return {
+    count,
+    seen: state.size,
+    error: historyError,
+    retryAfter: historyError ? 15 * 60000 : 0,
+  };
+}
+
+async function collect(source: Source): Promise<{
+  count: number;
+  seen: number;
+  error?: string;
+  retryAfter?: number;
+}> {
   if (channelId.test(source.id)) return collectTelegram(source);
+  if (baleId.test(source.id)) return collectBale(source);
   const url = feeds[source.id];
   if (!url) throw new InputError("منبع ناشناخته است.");
   const response = await fetch(url, {
@@ -551,15 +848,19 @@ export async function synchronize(id?: string, scheduled = false) {
     let ingested = 0;
     let error = "";
     let seen = 0;
+    let retryAfter = 0;
     try {
       const result = await collect(source);
       ingested = result.count;
       seen = result.seen;
+      if (result.error) error = result.error;
+      if (result.retryAfter) retryAfter = result.retryAfter;
     } catch (failure) {
       error =
         failure instanceof InputError
           ? failure.message
           : "دریافت یا پردازش منبع ناموفق بود. دوباره تلاش کنید.";
+      retryAfter = isChannelSource(source.id) ? hour : 45 * 60000;
     }
     if (error) {
       await db
@@ -567,10 +868,10 @@ export async function synchronize(id?: string, scheduled = false) {
         .set({
           checked: now,
           error,
-          due: now + (channelId.test(source.id) ? hour : 45 * 60000),
+          due: now + retryDelay(source.id, error, retryAfter),
         })
         .where(eq(sources.id, source.id));
-    } else if (!channelId.test(source.id)) {
+    } else if (!isChannelSource(source.id)) {
       await db
         .update(sources)
         .set({ checked: now, error: "", count: seen, due: now + 45 * 60000 })
@@ -579,6 +880,25 @@ export async function synchronize(id?: string, scheduled = false) {
     checked++;
     if (error) errors++;
     count += ingested;
+  }
+  await db.insert(events).values({
+    message: "monitor",
+    at: now,
+    action: "synchronize",
+    detail: `${checked} checked, ${errors} errors, ${count} ingested`,
+  });
+  void backupData();
+  if (errors > 0 && process.env.ALERT_WEBHOOK_URL) {
+    try {
+      await fetch(process.env.ALERT_WEBHOOK_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ at: now, checked, errors, count }),
+        signal: AbortSignal.timeout(5000),
+      });
+    } catch {
+      // Alert delivery must not break monitoring.
+    }
   }
   return { checked, errors, count };
 }
