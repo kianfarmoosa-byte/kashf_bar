@@ -16,6 +16,7 @@ export { detectSpam, isBotUsername, spamScore } from "./spam";
 export { discoverChannels, discoverFromPosts } from "./discovery";
 import { detectLanguage } from "./ai";
 import { backupData, restoreData } from "./backup";
+import { collectWebEntries } from "./web";
 import { analyze, consolidate, hash } from "./detection";
 import {
   noPreviewReason,
@@ -121,6 +122,7 @@ async function setup() {
   const base = [
     { id: "mehr", name: "خبرگزاری مهر • اقتصاد", enabled: true },
     { id: "times", name: "تهران تایمز • اقتصاد", enabled: true },
+    { id: "web", name: "وب: جستجوی Tavily و Firecrawl", enabled: false },
   ].filter((row) => !have.has(row.id));
   if (base.length) await db.insert(sources).values(base).onConflictDoNothing();
   const channels = catalog
@@ -804,6 +806,11 @@ async function collect(source: Source): Promise<{
 }> {
   if (channelId.test(source.id)) return collectTelegram(source);
   if (baleId.test(source.id)) return collectBale(source);
+  if (source.id === "web") {
+    const entries = await collectWebEntries();
+    const count = await ingest(entries, false);
+    return { count, seen: entries.length };
+  }
   const url = feeds[source.id];
   if (!url) throw new InputError("منبع ناشناخته است.");
   const response = await fetch(url, {

@@ -1,18 +1,21 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "../../db/index";
 import { events, messages, sources, telegramPosts } from "../../db/schema";
 import { day, isAmbiguousTelegram } from "../lib/freight";
 import { channelInfo } from "../server/channels";
 import {
+  baleId,
   channelId,
   discoverChannels,
   ingest,
   InputError,
   snapshot,
   synchronize,
+  validateSource,
 } from "../server/monitor";
+import { collectWebEntries } from "../server/web";
 import { detectSpam } from "../server/spam";
 import { hash } from "../server/detection";
 import { classifyTelegram, secondOpinion } from "../server/assistant";
@@ -29,6 +32,27 @@ import {
   semanticDedup,
 } from "../server/ai";
 
+function originOf(source: { id: string; section?: string | null }) {
+  if (source.id === "mehr" || source.id === "times") return "داخلی";
+  if (source.section?.startsWith("۱")) return "داخلی";
+  if (source.section?.startsWith("۲") || source.section?.startsWith("۳"))
+    return "خارجی";
+  return "سایر";
+}
+function networkOf(source: { id: string }) {
+  if (source.id.startsWith("tg:")) return "تلگرام";
+  if (source.id.startsWith("ble:")) return "بله";
+  return "خوراک خبری";
+}
+function typeOf(source: { id: string; declaredType?: string | null }) {
+  const declared = (source.declaredType || "").trim();
+  if (declared.includes("گروه")) return "گروه";
+  if (declared.includes("کانال")) return "کانال";
+  if (!source.id.startsWith("tg:") && !source.id.startsWith("ble:"))
+    return "خوراک خبری";
+  return "کانال";
+}
+
 const key = z.string().min(1).max(130);
 const article = z.object({
   text: z.string().trim().min(1).max(5000),
@@ -38,7 +62,9 @@ const command = z.discriminatedUnion("action", [
   z.object({ action: z.literal("sync"), id: key.optional() }),
   z.object({
     action: z.literal("enable"),
-    id: z.string().regex(/^(?:tg:[a-z0-9_]{5,32}|mehr|times)$/),
+    id: z
+      .string()
+      .regex(/^(?:tg:[a-z0-9_]{5,32}|ble:[a-z0-9_]{5,32}|mehr|times)$/),
     enabled: z.boolean(),
     permission: z.boolean().optional(),
     discovered: z.boolean().optional(),
@@ -83,6 +109,37 @@ const command = z.discriminatedUnion("action", [
   }),
   z.object({ action: z.literal("discover-channels") }),
   z.object({
+    action: z.literal("web-search"),
+    query: z.string().trim().min(1).max(300).optional(),
+    queries: z
+      .array(z.string().trim().min(1).max(300))
+      .min(1)
+      .max(10)
+      .optional(),
+  }),
+  z.object({
+    action: z.literal("enable-category"),
+    category: z.string().trim().min(1).max(80),
+    enabled: z.boolean(),
+  }),
+  z.object({
+    action: z.literal("enable-group"),
+    origin: z.string().trim().min(1).max(40),
+    network: z.string().trim().min(1).max(40),
+    type: z.string().trim().min(1).max(40),
+    enabled: z.boolean(),
+  }),
+  z.object({
+    action: z.literal("rename-category"),
+    from: z.string().trim().min(1).max(80),
+    to: z.string().trim().min(1).max(80),
+  }),
+  z.object({
+    action: z.literal("set-source-category"),
+    id: key,
+    category: z.string().trim().max(80),
+  }),
+  z.object({
     action: z.literal("spam-check"),
     text: z.string().trim().min(1).max(5000),
   }),
@@ -105,10 +162,13 @@ async function perform(body: z.infer<typeof command>) {
     case "sync":
       return synchronize(body.id);
     case "enable": {
-      if (channelId.test(body.id) && body.enabled && !body.permission)
+      const telegram = channelId.test(body.id);
+      const bale = baleId.test(body.id);
+      if ((telegram || bale) && body.enabled && !body.permission)
         throw new InputError("مجوز پایش کانال لازم است.");
-      const username = body.id.slice(3);
-      const info = channelInfo(username);
+      if (body.enabled && (telegram || bale)) await validateSource(body.id);
+      const username = body.id.slice(telegram ? 3 : 4);
+      const info = telegram ? channelInfo(username) : undefined;
       const setOnConflict: Record<string, unknown> = {
         enabled: body.enabled,
         due: 0,
@@ -120,10 +180,10 @@ async function perform(body: z.infer<typeof command>) {
           id: body.id,
           name: info?.name || "@" + username,
           enabled: body.enabled,
-          section: info?.section || "",
+          section: info?.section || (bale ? "کانال‌های بله" : ""),
           category: info?.category || "",
-          language: info?.language || "",
-          declaredType: info?.declaredType || "",
+          language: info?.language || (bale ? "فارسی - ایران" : ""),
+          declaredType: info?.declaredType || (bale ? "کانال" : ""),
           note: info?.note || "",
           discovered: body.discovered ?? false,
         })
@@ -375,6 +435,148 @@ async function perform(body: z.infer<typeof command>) {
       } catch {
         throw new InputError("پاسخ دریافت نشد.");
       }
+    }
+    case "enable-category": {
+      const rows = await db
+        .select()
+        .from(sources)
+        .where(eq(sources.category, body.category));
+      if (!body.enabled) {
+        const updated = await db
+          .update(sources)
+          .set({ enabled: false })
+          .where(eq(sources.category, body.category))
+          .returning({ id: sources.id });
+        return { updated: updated.length, errors: 0 };
+      }
+      let updated = 0;
+      let errors = 0;
+      const errorMessages: string[] = [];
+      for (const source of rows) {
+        const isChannel =
+          source.id.startsWith("tg:") || source.id.startsWith("ble:");
+        if (isChannel) {
+          try {
+            await validateSource(source.id);
+          } catch (failure) {
+            errors++;
+            errorMessages.push(
+              `${source.name}: ${
+                failure instanceof Error ? failure.message : "منبع نامعتبر است."
+              }`,
+            );
+            continue;
+          }
+        }
+        await db
+          .update(sources)
+          .set({ enabled: true, due: 0 })
+          .where(eq(sources.id, source.id));
+        try {
+          await synchronize(source.id);
+        } catch (failure) {
+          errors++;
+          errorMessages.push(
+            `${source.name}: ${
+              failure instanceof Error ? failure.message : "بررسی ناموفق بود."
+            }`,
+          );
+        }
+        updated++;
+      }
+      return { updated, errors, errorMessages };
+    }
+    case "enable-group": {
+      const rows = await db.select().from(sources);
+      const filtered = rows.filter((source) => {
+        const origin = originOf(source);
+        const network = networkOf(source);
+        const type = typeOf(source);
+        return (
+          (body.origin === "همه" ||
+            body.origin === "all" ||
+            origin === body.origin) &&
+          (body.network === "همه" ||
+            body.network === "all" ||
+            network === body.network) &&
+          (body.type === "همه" || body.type === "all" || type === body.type)
+        );
+      });
+      if (!body.enabled) {
+        const updated = await db
+          .update(sources)
+          .set({ enabled: false })
+          .where(
+            inArray(
+              sources.id,
+              filtered.map((source) => source.id),
+            ),
+          )
+          .returning({ id: sources.id });
+        return { updated: updated.length, errors: 0 };
+      }
+      let updated = 0;
+      let errors = 0;
+      const errorMessages: string[] = [];
+      for (const source of filtered) {
+        const isChannel =
+          source.id.startsWith("tg:") || source.id.startsWith("ble:");
+        if (isChannel) {
+          try {
+            await validateSource(source.id);
+          } catch (failure) {
+            errors++;
+            errorMessages.push(
+              `${source.name}: ${
+                failure instanceof Error ? failure.message : "منبع نامعتبر است."
+              }`,
+            );
+            continue;
+          }
+        }
+        await db
+          .update(sources)
+          .set({ enabled: true, due: 0 })
+          .where(eq(sources.id, source.id));
+        try {
+          await synchronize(source.id);
+        } catch (failure) {
+          errors++;
+          errorMessages.push(
+            `${source.name}: ${
+              failure instanceof Error ? failure.message : "بررسی ناموفق بود."
+            }`,
+          );
+        }
+        updated++;
+      }
+      return { updated, errors, errorMessages };
+    }
+    case "rename-category": {
+      const updated = await db
+        .update(sources)
+        .set({ category: body.to })
+        .where(eq(sources.category, body.from))
+        .returning({ id: sources.id });
+      return { updated: updated.length };
+    }
+    case "set-source-category": {
+      await db
+        .update(sources)
+        .set({ category: body.category })
+        .where(eq(sources.id, body.id));
+      return { updated: true };
+    }
+    case "web-search": {
+      const qs =
+        body.queries && body.queries.length
+          ? body.queries
+          : body.query
+            ? [body.query]
+            : undefined;
+      const entries = await collectWebEntries(qs);
+      const count = await ingest(entries, false);
+      return { count, seen: entries.length };
     }
     case "discover-channels": {
       const snap = await snapshot();

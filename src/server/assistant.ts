@@ -9,7 +9,7 @@ import {
 const baseUrl = (
   process.env.JARVIS_BASE_URL || "https://jarvisai.to/v1"
 ).replace(/\/$/, "");
-const models = (process.env.JARVIS_MODELS || "gpt-6.1-sol,gpt-6-astra")
+const models = (process.env.JARVIS_MODELS || "gpt-6-astra")
   .split(",")
   .map((model) => model.trim())
   .filter(Boolean);
@@ -54,7 +54,7 @@ export async function askJarvis(
       instructions,
       input,
       stream: true,
-      reasoning: { effort: model === "gpt-6.1-sol" ? "none" : "minimal" },
+      reasoning: { effort: "minimal" },
       text: { format: { type: "json_object" } },
     }),
     signal,

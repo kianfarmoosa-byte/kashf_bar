@@ -172,6 +172,7 @@ export function Dashboard({ initialTime }: { initialTime: number }) {
   const selectedItem = rows.find((item) => item.id === selected);
   const pending = rows.filter((item) => item.status === "review");
   const failed = sources.filter((source) => source.enabled && source.error);
+  const alerts = snapshot.alerts ?? [];
   const visible = rows.filter((item) =>
     page === "home"
       ? item.status !== "signal"
@@ -314,6 +315,74 @@ export function Dashboard({ initialTime }: { initialTime: number }) {
     } as Source;
     enable(source);
   }
+  function enableCategory(category: string, enabled: boolean) {
+    run(async () => {
+      const result = await request<{
+        updated: number;
+        errors?: number;
+        errorMessages?: string[];
+      }>({
+        action: "enable-category",
+        category,
+        enabled,
+      });
+      await refresh();
+      setNotice(
+        `${fa(result.updated)} منبع در دستهٔ «${category}» ${enabled ? "فعال" : "غیرفعال"} شد.${
+          result.errors
+            ? ` ${fa(result.errors)} خطا در اعتبارسنجی یا بررسی.`
+            : ""
+        }`,
+      );
+      if (result.errorMessages?.length) {
+        setError(result.errorMessages.join(" "));
+      }
+    });
+  }
+  function enableGroup(
+    origin: string,
+    network: string,
+    type: string,
+    enabled: boolean,
+  ) {
+    run(async () => {
+      const result = await request<{
+        updated: number;
+        errors?: number;
+        errorMessages?: string[];
+      }>({
+        action: "enable-group",
+        origin,
+        network,
+        type,
+        enabled,
+      });
+      await refresh();
+      setNotice(
+        `${fa(result.updated)} منبع در گروه انتخاب‌شده ${enabled ? "فعال" : "غیرفعال"} شد.${
+          result.errors
+            ? ` ${fa(result.errors)} خطا در اعتبارسنجی یا بررسی.`
+            : ""
+        }`,
+      );
+      if (result.errorMessages?.length) {
+        setError(result.errorMessages.join(" "));
+      }
+    });
+  }
+  function renameCategory(from: string, to: string) {
+    run(async () => {
+      const result = await request<{ updated: number }>({
+        action: "rename-category",
+        from,
+        to,
+      });
+      await refresh();
+      setNotice(
+        `${fa(result.updated)} منبع از دستهٔ «${from}» به «${to}» منتقل شد.`,
+      );
+    });
+  }
   function sync(id?: string) {
     run(async () => {
       const result = await request<SyncResult>({ action: "sync", id });
@@ -326,7 +395,11 @@ export function Dashboard({ initialTime }: { initialTime: number }) {
     });
   }
   function enable(source: Source, permitted = false) {
-    if (source.id.startsWith("tg:") && !source.enabled && !permitted) {
+    if (
+      (source.id.startsWith("tg:") || source.id.startsWith("ble:")) &&
+      !source.enabled &&
+      !permitted
+    ) {
       setChoice(source);
       show("enable");
       return;
@@ -436,7 +509,7 @@ export function Dashboard({ initialTime }: { initialTime: number }) {
               aria-label="اعلان‌ها"
             >
               <Bell />
-              {!!(pending.length || failed.length) && <i />}
+              {!!(pending.length || failed.length || alerts.length) && <i />}
             </button>
             <button
               className="help"
@@ -548,6 +621,14 @@ export function Dashboard({ initialTime }: { initialTime: number }) {
             نمایش محدود به ۳۰۰۰ پیام با اولویت نشان‌شده‌ها و پیام‌های اخیر است.
           </div>
         )}
+        {!sample && alerts.length > 0 && (
+          <div className="warning" role="alert">
+            هشدار پایش: استخراج {fa(alerts.length)} منبع فعال درست کار نمی‌کند.{" "}
+            <button className="text-button" onClick={() => show("alerts")}>
+              مشاهدهٔ هشدارها
+            </button>
+          </div>
+        )}
         {!sample && ready && !real.length && page === "home" && (
           <div className="notice">
             هنوز پیامی برای تحلیل وارد نشده است.{" "}
@@ -576,6 +657,9 @@ export function Dashboard({ initialTime }: { initialTime: number }) {
             discover={discover}
             discovered={discoveredCandidates}
             addDiscovered={addDiscovered}
+            enableCategory={enableCategory}
+            enableGroup={enableGroup}
+            renameCategory={renameCategory}
           />
         ) : page === "market" ? (
           <Signals
@@ -616,7 +700,7 @@ export function Dashboard({ initialTime }: { initialTime: number }) {
               mode: "انتخاب داده‌های داشبورد",
               input: "ورود پیام و تحلیل بار",
               report: "راهنما و گزارش فنی",
-              enable: "فعال‌سازی پایش تلگرام",
+              enable: "فعال‌سازی پایش کانال",
               alerts: "اعلان‌ها",
             }[popup]
           }
@@ -676,7 +760,9 @@ export function Dashboard({ initialTime }: { initialTime: number }) {
                 enable(choice, true);
               }}
             >
-              <strong dir="ltr">@{choice.id.slice(3)}</strong>
+              <strong dir="ltr">
+                @{choice.id.replace(/^(?:tg|ble):/, "")}
+              </strong>
               <p>
                 متن و زمان پیام‌های قابل دسترس در پیش‌نمایش عمومی با قواعد محلی
                 بررسی و در پایگاه دادهٔ تیم ثبت می‌شود. پیام‌های این کانال
@@ -705,16 +791,26 @@ export function Dashboard({ initialTime }: { initialTime: number }) {
               <button className="outline" onClick={() => toList("review")}>
                 {fa(pending.length)} تقاضا در انتظار بررسی
               </button>
-              {failed.map((source) => (
+              {(alerts.length
+                ? alerts
+                : failed.map((source) => ({
+                    id: source.id,
+                    name: source.name,
+                    kind: "error" as const,
+                    message: source.error,
+                  }))
+              ).map((alert) => (
                 <button
-                  key={source.id}
+                  key={alert.id}
                   className="notice"
                   onClick={() => navigate("sources")}
                 >
-                  {source.name} · {source.error}
+                  {alert.name} · {alert.message}
                 </button>
               ))}
-              {!failed.length && <p>خطای فعالی در منابع ثبت نشده است.</p>}
+              {!alerts.length && !failed.length && (
+                <p>خطای فعالی در منابع ثبت نشده است.</p>
+              )}
             </div>
           )}
           {popup === "report" && <Report />}

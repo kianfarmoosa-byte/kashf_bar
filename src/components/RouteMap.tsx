@@ -177,9 +177,7 @@ export function RouteMap({
                 strokeLinecap="round"
                 opacity=".87"
               >
-                <title>
-                  {item.origin} به {item.destination}
-                </title>
+                <title>{`${item.origin} به ${item.destination}`}</title>
               </path>
             );
           })}
@@ -212,9 +210,7 @@ export function RouteMap({
                   open(matching[0]);
                 }}
               >
-                <title>
-                  {city} · {fa(matching.length)} تقاضای فعال
-                </title>
+                <title>{`${city} · ${fa(matching.length)} تقاضای فعال`}</title>
                 <circle r={large ? 17 : 11} fill={color} opacity=".19" />
                 <circle
                   r={large ? 8 : 5.5}

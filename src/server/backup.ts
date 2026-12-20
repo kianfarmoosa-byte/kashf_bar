@@ -43,16 +43,25 @@ export async function restoreData() {
     // If sources already exist, assume the database is populated.
     if (existing.length) return;
     if (Array.isArray(data.sources) && data.sources.length)
-      await db.insert(sources).values(data.sources as any).onConflictDoNothing();
+      await db
+        .insert(sources)
+        .values(data.sources as any)
+        .onConflictDoNothing();
     if (Array.isArray(data.messages) && data.messages.length)
-      await db.insert(messages).values(data.messages as any).onConflictDoNothing();
+      await db
+        .insert(messages)
+        .values(data.messages as any)
+        .onConflictDoNothing();
     if (Array.isArray(data.telegramPosts) && data.telegramPosts.length)
       await db
         .insert(telegramPosts)
         .values(data.telegramPosts as any)
         .onConflictDoNothing();
     if (Array.isArray(data.events) && data.events.length)
-      await db.insert(events).values(data.events as any).onConflictDoNothing();
+      await db
+        .insert(events)
+        .values(data.events as any)
+        .onConflictDoNothing();
   } catch {
     // Restore must never break startup.
   }

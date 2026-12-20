@@ -1,5 +1,5 @@
-export const hour = 3600000;
-export const day = 24 * hour;
+import { day, hour } from "./sources";
+export { day, hour };
 export const stateLabels = {
   active: "فعال",
   review: "نیاز به بررسی",
@@ -31,7 +31,9 @@ export type AiClassification = {
 export function isAmbiguousTelegram(item: { source: string; status: State }) {
   return (
     item.status === "review" &&
-    (item.source.startsWith("tg:") || item.source === "file")
+    (item.source.startsWith("tg:") ||
+      item.source.startsWith("ble:") ||
+      item.source === "file")
   );
 }
 export type ExtractedSummary = {
@@ -82,29 +84,8 @@ export type Analysis = {
   };
   aiEnriched?: boolean;
 };
-export type Source = {
-  id: string;
-  name: string;
-  enabled: boolean;
-  checked: number | null;
-  error: string;
-  count: number;
-  section?: string;
-  category?: string;
-  language?: string;
-  declaredType?: string;
-  note?: string;
-  subscribers?: number | null;
-  hiMark?: number | null;
-  loMark?: number | null;
-  backfillDone?: boolean;
-  posts?: number;
-  demand?: number;
-  lastPost?: number | null;
-  reliability?: number | null;
-  spamCount?: number;
-  discovered?: boolean;
-};
+import type { Source, SourceAlert } from "./sources";
+export type { Source, SourceAlert } from "./sources";
 export type RecordItem = {
   id: string;
   source: string;
@@ -119,11 +100,14 @@ export type RecordItem = {
 };
 export type Freight = RecordItem &
   Analysis & { copies: number; sourceName: string; confirmed: boolean };
+
 export type Snapshot = {
   sources: Source[];
   items: Freight[];
   now: number;
+  lastRun?: number | null;
   truncated?: boolean;
+  alerts?: SourceAlert[];
 };
 export function normalize(input: string) {
   return input
