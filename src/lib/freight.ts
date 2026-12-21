@@ -33,6 +33,7 @@ export function isAmbiguousTelegram(item: { source: string; status: State }) {
     item.status === "review" &&
     (item.source.startsWith("tg:") ||
       item.source.startsWith("ble:") ||
+      item.source.startsWith("ei:") ||
       item.source === "file")
   );
 }

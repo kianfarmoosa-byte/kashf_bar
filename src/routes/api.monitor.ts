@@ -8,6 +8,7 @@ import { channelInfo } from "../server/channels";
 import {
   baleId,
   channelId,
+  eitaaId,
   discoverChannels,
   ingest,
   InputError,
@@ -34,6 +35,7 @@ import {
 
 function originOf(source: { id: string; section?: string | null }) {
   if (source.id === "mehr" || source.id === "times") return "داخلی";
+  if (source.id.startsWith("ei:")) return "داخلی";
   if (source.section?.startsWith("۱")) return "داخلی";
   if (source.section?.startsWith("۲") || source.section?.startsWith("۳"))
     return "خارجی";
@@ -42,13 +44,18 @@ function originOf(source: { id: string; section?: string | null }) {
 function networkOf(source: { id: string }) {
   if (source.id.startsWith("tg:")) return "تلگرام";
   if (source.id.startsWith("ble:")) return "بله";
+  if (source.id.startsWith("ei:")) return "ایتا";
   return "خوراک خبری";
 }
 function typeOf(source: { id: string; declaredType?: string | null }) {
   const declared = (source.declaredType || "").trim();
   if (declared.includes("گروه")) return "گروه";
   if (declared.includes("کانال")) return "کانال";
-  if (!source.id.startsWith("tg:") && !source.id.startsWith("ble:"))
+  if (
+    !source.id.startsWith("tg:") &&
+    !source.id.startsWith("ble:") &&
+    !source.id.startsWith("ei:")
+  )
     return "خوراک خبری";
   return "کانال";
 }
@@ -64,7 +71,9 @@ const command = z.discriminatedUnion("action", [
     action: z.literal("enable"),
     id: z
       .string()
-      .regex(/^(?:tg:[a-z0-9_]{5,32}|ble:[a-z0-9_]{5,32}|mehr|times)$/),
+      .regex(
+        /^(?:tg:[a-z0-9_]{5,32}|ble:[a-z0-9_]{5,32}|ei:[a-z0-9_]{3,32}|mehr|times)$/,
+      ),
     enabled: z.boolean(),
     permission: z.boolean().optional(),
     discovered: z.boolean().optional(),
@@ -164,10 +173,12 @@ async function perform(body: z.infer<typeof command>) {
     case "enable": {
       const telegram = channelId.test(body.id);
       const bale = baleId.test(body.id);
-      if ((telegram || bale) && body.enabled && !body.permission)
+      const eitaa = eitaaId.test(body.id);
+      if ((telegram || bale || eitaa) && body.enabled && !body.permission)
         throw new InputError("مجوز پایش کانال لازم است.");
-      if (body.enabled && (telegram || bale)) await validateSource(body.id);
-      const username = body.id.slice(telegram ? 3 : 4);
+      if (body.enabled && (telegram || bale || eitaa))
+        await validateSource(body.id);
+      const username = body.id.slice(telegram ? 3 : bale ? 4 : 3);
       const info = telegram ? channelInfo(username) : undefined;
       const setOnConflict: Record<string, unknown> = {
         enabled: body.enabled,
@@ -180,10 +191,12 @@ async function perform(body: z.infer<typeof command>) {
           id: body.id,
           name: info?.name || "@" + username,
           enabled: body.enabled,
-          section: info?.section || (bale ? "کانال‌های بله" : ""),
+          section:
+            info?.section ||
+            (bale ? "۱ - کانال‌های بله" : eitaa ? "۱ - کانال‌های ایتا" : ""),
           category: info?.category || "",
-          language: info?.language || (bale ? "فارسی - ایران" : ""),
-          declaredType: info?.declaredType || (bale ? "کانال" : ""),
+          language: info?.language || (bale || eitaa ? "فارسی - ایران" : ""),
+          declaredType: info?.declaredType || (bale || eitaa ? "کانال" : ""),
           note: info?.note || "",
           discovered: body.discovered ?? false,
         })
@@ -454,7 +467,9 @@ async function perform(body: z.infer<typeof command>) {
       const errorMessages: string[] = [];
       for (const source of rows) {
         const isChannel =
-          source.id.startsWith("tg:") || source.id.startsWith("ble:");
+          source.id.startsWith("tg:") ||
+          source.id.startsWith("ble:") ||
+          source.id.startsWith("ei:");
         if (isChannel) {
           try {
             await validateSource(source.id);
@@ -520,7 +535,9 @@ async function perform(body: z.infer<typeof command>) {
       const errorMessages: string[] = [];
       for (const source of filtered) {
         const isChannel =
-          source.id.startsWith("tg:") || source.id.startsWith("ble:");
+          source.id.startsWith("tg:") ||
+          source.id.startsWith("ble:") ||
+          source.id.startsWith("ei:");
         if (isChannel) {
           try {
             await validateSource(source.id);

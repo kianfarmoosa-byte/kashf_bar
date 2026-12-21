@@ -34,6 +34,7 @@ import {
   fetchBaleHistory,
   fetchBalePreview,
 } from "./bale";
+import { eitaaCatalog, fetchEitaaPage } from "./eitaa";
 
 const feeds: Record<string, string> = {
   mehr: "https://www.mehrnews.com/rss/tp/25",
@@ -41,7 +42,9 @@ const feeds: Record<string, string> = {
 };
 export const channelId = /^tg:[a-z0-9_]{5,32}$/;
 export const baleId = /^ble:[a-z0-9_]{5,32}$/;
-const isChannelSource = (id: string) => channelId.test(id) || baleId.test(id);
+export const eitaaId = /^ei:[a-z0-9_]{3,32}$/;
+const isChannelSource = (id: string) =>
+  channelId.test(id) || baleId.test(id) || eitaaId.test(id);
 
 export function retryDelay(sourceId: string, error: string, retryAfter = 0) {
   if (retryAfter > 0) return retryAfter;
@@ -50,6 +53,24 @@ export function retryDelay(sourceId: string, error: string, retryAfter = 0) {
 }
 
 export async function validateSource(id: string) {
+  if (eitaaId.test(id)) {
+    const username = id.slice(3);
+    let preview;
+    try {
+      preview = await fetchEitaaPage(username);
+    } catch (failure) {
+      throw new InputError(
+        failure instanceof Error
+          ? failure.message
+          : "پیش‌نمایش عمومی این کانال یا گروه ایتا در دسترس نیست.",
+      );
+    }
+    if (!preview.info && !preview.posts.length)
+      throw new InputError(
+        "پیش‌نمایش عمومی این کانال یا گروه ایتا در دسترس نیست.",
+      );
+    return;
+  }
   if (baleId.test(id)) {
     const username = id.slice(4);
     let preview;
@@ -115,6 +136,7 @@ const USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36 SmartFreightDiscovery/1.0";
 
 let ready: Promise<void> | null = null;
+let startedSync = false;
 
 async function setup() {
   const existing = await db.select({ id: sources.id }).from(sources);
@@ -159,6 +181,29 @@ async function setup() {
     }));
   if (baleChannels.length)
     await db.insert(sources).values(baleChannels).onConflictDoNothing();
+  const eitaaChannels = eitaaCatalog
+    .filter((channel) => !have.has(`ei:${channel.username}`))
+    .map((channel) => ({
+      id: `ei:${channel.username}`,
+      name: channel.name,
+      enabled: false,
+      due: 0,
+      section: channel.section,
+      category: channel.category,
+      language: "فارسی - ایران",
+      declaredType: channel.declaredType,
+      note: "منبع ایتا",
+    }));
+  if (eitaaChannels.length)
+    await db.insert(sources).values(eitaaChannels).onConflictDoNothing();
+  // Enable Persian channels that have never been checked, so a fresh platform
+  // starts collecting from them by default.
+  await db
+    .update(sources)
+    .set({ enabled: true, due: 0 })
+    .where(
+      sql`${sources.checked} is null and ${sources.language} like '%فارسی%'`,
+    );
   // Fill catalogue metadata for channels that were inserted by an earlier version.
   const missingMeta = await db
     .select({ id: sources.id })
@@ -193,6 +238,12 @@ export async function initialize() {
       });
   }
   await ready;
+  if (!startedSync) {
+    startedSync = true;
+    setTimeout(() => {
+      void synchronize(undefined, true).catch(() => {});
+    }, 0);
+  }
 }
 
 export async function snapshot() {
@@ -203,7 +254,7 @@ export async function snapshot() {
       .select()
       .from(sources)
       .orderBy(desc(sources.enabled), desc(sources.checked), asc(sources.name)),
-    db.select().from(messages).orderBy(desc(messages.published)).limit(3001),
+    db.select().from(messages).orderBy(desc(messages.published)),
     db
       .select()
       .from(events)
@@ -220,7 +271,7 @@ export async function snapshot() {
     lastRun,
     sources: list,
     items: consolidate(records.slice(0, 3000), list, now),
-    truncated: records.length > 3000,
+    truncated: false,
     alerts,
   };
 }
@@ -798,6 +849,196 @@ async function collectBale(source: Source) {
   };
 }
 
+// ------------------------------------------------------------------ Eitaa public web collector
+async function collectEitaa(source: Source) {
+  const username = source.id.slice(3);
+  const state = new Map<number, TelegramPost>();
+  const now = Date.now();
+  const cutoff = now - RETENTION_DAYS * day;
+  let first;
+  try {
+    first = await fetchEitaaPage(username);
+  } catch (failure) {
+    throw new InputError(
+      failure instanceof Error
+        ? failure.message
+        : "دریافت از ایتا ناموفق بود. دوباره تلاش کنید.",
+    );
+  }
+  if (!first.info && !first.posts.length)
+    throw new InputError(
+      "پیش‌نمایش عمومی این کانال یا گروه ایتا در دسترس نیست.",
+    );
+  for (const post of first.posts) state.set(post.msgId, post);
+
+  let hi = source.hiMark ?? null;
+  let lo = source.loMark ?? null;
+  let backfillDone = Boolean(source.backfillDone);
+  let historyError = "";
+  const firstIds = first.posts.map((post) => post.msgId);
+  if (hi === null) {
+    hi = firstIds.length ? Math.max(...firstIds) : null;
+    lo = firstIds.length ? Math.min(...firstIds) : null;
+    backfillDone = !first.posts.length || !lo || lo <= 1;
+  } else {
+    const seenIds = [...state.keys()];
+    if (seenIds.length) hi = Math.max(hi!, ...seenIds);
+    if (!backfillDone && lo && lo > 1) {
+      try {
+        const olderPage = await fetchEitaaPage(username, lo);
+        const older = olderPage.posts.filter((post) => post.msgId < lo!);
+        for (const post of older) state.set(post.msgId, post);
+        if (!older.length) {
+          backfillDone = true;
+        } else {
+          const ids = older.map((post) => post.msgId);
+          const oldestPublished = Math.min(
+            ...older.map((post) => post.published),
+          );
+          lo = Math.min(lo!, ...ids);
+          if (lo <= 1 || oldestPublished < cutoff) {
+            backfillDone = true;
+          }
+        }
+      } catch (failure) {
+        // Keep the error visible through the normal source error path, but do not
+        // discard the first-page posts that were already collected.
+        historyError =
+          failure instanceof Error
+            ? failure.message
+            : "دریافت از ایتا ناموفق بود. دوباره تلاش کنید.";
+      }
+    }
+  }
+
+  const fetchedAt = Date.now();
+  const saved = [...state.values()]
+    .sort((a, b) => a.published - b.published)
+    .map((post) => {
+      const classification = classifyRules(post.text);
+      const spamResult = detectSpam(post.text);
+      const eligible =
+        Boolean(post.text.trim()) &&
+        post.published <= now + 60000 &&
+        post.published > cutoff &&
+        !spamResult.isSpam;
+      return {
+        id: `${source.id}:${post.msgId}`,
+        source: source.id,
+        msgId: post.msgId,
+        published: post.published,
+        date: post.date,
+        text: post.text,
+        mediaType: post.mediaType,
+        media: post.media,
+        links: post.links,
+        hashtags: post.hashtags,
+        views: post.views,
+        forwards: post.forwards,
+        replies: post.replies,
+        author: post.author,
+        forwardedFrom: post.forwardedFrom,
+        replyTo: post.replyTo,
+        edited: post.edited,
+        url: post.url,
+        klass: classification.klass,
+        confidence: classification.confidence,
+        fields: classification.fields,
+        ingested: eligible,
+        fetched: fetchedAt,
+        spam: spamResult.isSpam,
+        translation: null as string | null,
+      };
+    });
+  for (const row of saved) {
+    await db
+      .insert(telegramPosts)
+      .values(row)
+      .onConflictDoUpdate({
+        target: telegramPosts.id,
+        set: {
+          published: row.published,
+          date: row.date,
+          text: row.text,
+          mediaType: row.mediaType,
+          media: row.media,
+          links: row.links,
+          hashtags: row.hashtags,
+          views: row.views,
+          forwards: row.forwards,
+          replies: row.replies,
+          author: row.author,
+          forwardedFrom: row.forwardedFrom,
+          replyTo: row.replyTo,
+          edited: row.edited,
+          url: row.url,
+          klass: row.klass,
+          confidence: row.confidence,
+          fields: row.fields,
+          ingested: row.ingested,
+          fetched: row.fetched,
+          spam: row.spam,
+          translation: row.translation,
+        },
+      });
+  }
+  const entries: Entry[] = saved
+    .filter(
+      (row) =>
+        row.text.trim() &&
+        row.published <= now + 60000 &&
+        row.published > cutoff,
+    )
+    .map((row) => ({
+      id: row.id,
+      source: source.id,
+      url: row.url,
+      published: row.published,
+      text: row.text,
+    }));
+  const count = await ingest(entries);
+  const [stats] = await db
+    .select({
+      posts: sql<number>`count(*)::int`,
+      demand: sql<number>`(count(*) filter (where ${telegramPosts.klass} like 'DEMAND%'))::int`,
+      lastPost: sql<string>`coalesce(max(${telegramPosts.published}), 0)::text`,
+      spam: sql<number>`(count(*) filter (where ${telegramPosts.spam} = true))::int`,
+    })
+    .from(telegramPosts)
+    .where(eq(telegramPosts.source, source.id));
+  const title = first.info?.title || source.name;
+  await db
+    .update(sources)
+    .set({
+      name: title,
+      checked: now,
+      error: historyError,
+      count: state.size,
+      subscribers: source.subscribers ?? null,
+      hiMark: hi,
+      loMark: lo,
+      backfillDone,
+      posts: Number(stats?.posts || 0),
+      demand: Number(stats?.demand || 0),
+      lastPost: Number(stats?.lastPost || 0) || null,
+      spamCount: Number(stats?.spam || 0),
+      reliability: computeReliability(
+        source,
+        Number(stats?.posts || 0),
+        Number(stats?.demand || 0),
+        Number(stats?.spam || 0),
+      ),
+      due: !backfillDone ? now + 2 * 60000 : now + 15 * 60000,
+    })
+    .where(eq(sources.id, source.id));
+  return {
+    count,
+    seen: state.size,
+    error: historyError,
+    retryAfter: historyError ? 15 * 60000 : 0,
+  };
+}
+
 async function collect(source: Source): Promise<{
   count: number;
   seen: number;
@@ -806,6 +1047,7 @@ async function collect(source: Source): Promise<{
 }> {
   if (channelId.test(source.id)) return collectTelegram(source);
   if (baleId.test(source.id)) return collectBale(source);
+  if (eitaaId.test(source.id)) return collectEitaa(source);
   if (source.id === "web") {
     const entries = await collectWebEntries();
     const count = await ingest(entries, false);

@@ -111,25 +111,49 @@ export const baleCatalog = [
     username: "elambarbitabar",
     name: "سامانه اعلام بار بی تا بار (بله)",
     category: "اعلام بار / سامانه",
-    section: "کانال‌های بله",
+    section: "۱ - کانال‌های بله",
+  },
+  {
+    username: "jadehapp",
+    name: "سامانه اعلام بار جاده (بله)",
+    category: "اعلام بار / سامانه",
+    section: "۱ - کانال‌های بله",
+  },
+  {
+    username: "atieh_gostar",
+    name: "اعلام بار ثمره آتیه اردکان/ساغند (بله)",
+    category: "اعلام بار جاده‌ای",
+    section: "۱ - کانال‌های بله",
+  },
+  {
+    username: "bijack_lb",
+    name: "بیجک، اعلام بار سراسری (بله)",
+    category: "اعلام بار / بازار",
+    section: "۱ - کانال‌های بله",
+  },
+  {
+    username: "bijack_lb_pickup",
+    name: "اعلام بار نیسان و وانت بیجک (بله)",
+    category: "اعلام بار (نیسان)",
+    section: "۱ - کانال‌های بله",
   },
   {
     username: "hubbarplus",
     name: "اعلام عرضه بار مقاطع فولادی و معدنی (BAR PLUS)",
     category: "اعلام بار / فولاد",
-    section: "کانال‌های بله",
+    section: "۱ - کانال‌های بله",
   },
   {
     username: "barname_utcms",
     name: "بارنامه شهری (بله)",
     category: "بارنامه / اطلاع‌رسانی",
-    section: "کانال‌های بله",
+    section: "۱ - کانال‌های بله",
   },
   {
     username: "nnhkir",
     name: "ستاد نوسازی ناوگان حمل و نقل (بله)",
     category: "خبری / حمل‌ونقل",
-    section: "کانال‌های بله",
+    section: "۱ - کانال‌های بله",
   },
 ];
 

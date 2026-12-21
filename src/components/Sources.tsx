@@ -63,6 +63,7 @@ export function Sources({
   ] as string[];
   function originOf(source: Source) {
     if (source.id === "mehr" || source.id === "times") return "داخلی";
+    if (source.id.startsWith("ei:")) return "داخلی";
     if (source.section?.startsWith("۱")) return "داخلی";
     if (source.section?.startsWith("۲") || source.section?.startsWith("۳"))
       return "خارجی";
@@ -71,13 +72,18 @@ export function Sources({
   function networkOf(source: Source) {
     if (source.id.startsWith("tg:")) return "تلگرام";
     if (source.id.startsWith("ble:")) return "بله";
+    if (source.id.startsWith("ei:")) return "ایتا";
     return "خوراک خبری";
   }
   function typeOf(source: Source) {
     const declared = (source.declaredType || "").trim();
     if (declared.includes("گروه")) return "گروه";
     if (declared.includes("کانال")) return "کانال";
-    if (!source.id.startsWith("tg:") && !source.id.startsWith("ble:"))
+    if (
+      !source.id.startsWith("tg:") &&
+      !source.id.startsWith("ble:") &&
+      !source.id.startsWith("ei:")
+    )
       return "خوراک خبری";
     return "کانال";
   }
@@ -644,8 +650,9 @@ export function Sources({
               {filtered.map((source) => {
                 const telegram = source.id.startsWith("tg:");
                 const bale = source.id.startsWith("ble:");
-                const channel = telegram || bale;
-                const username = source.id.slice(telegram ? 3 : 4);
+                const eitaa = source.id.startsWith("ei:");
+                const channel = telegram || bale || eitaa;
+                const username = source.id.slice(telegram ? 3 : bale ? 4 : 3);
                 const archive =
                   channel && (source.posts || 0) > 0
                     ? source.backfillDone
@@ -672,7 +679,13 @@ export function Sources({
                           {channel && (
                             <a
                               dir="ltr"
-                              href={`https://${telegram ? "t.me" : "ble.ir"}/${username}`}
+                              href={
+                                telegram
+                                  ? `https://t.me/${username}`
+                                  : bale
+                                    ? `https://ble.ir/${username}`
+                                    : `https://eitaa.com/${username}`
+                              }
                               target="_blank"
                               rel="noreferrer"
                             >
@@ -704,7 +717,15 @@ export function Sources({
                         </div>
                       </div>
                     </td>
-                    <td>{telegram ? "تلگرام" : bale ? "بله" : "خوراک خبری"}</td>
+                    <td>
+                      {telegram
+                        ? "تلگرام"
+                        : bale
+                          ? "بله"
+                          : eitaa
+                            ? "ایتا"
+                            : "خوراک خبری"}
+                    </td>
                     <td>
                       {channel
                         ? source.posts

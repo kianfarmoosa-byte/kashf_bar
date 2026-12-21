@@ -396,7 +396,9 @@ export function Dashboard({ initialTime }: { initialTime: number }) {
   }
   function enable(source: Source, permitted = false) {
     if (
-      (source.id.startsWith("tg:") || source.id.startsWith("ble:")) &&
+      (source.id.startsWith("tg:") ||
+        source.id.startsWith("ble:") ||
+        source.id.startsWith("ei:")) &&
       !source.enabled &&
       !permitted
     ) {
