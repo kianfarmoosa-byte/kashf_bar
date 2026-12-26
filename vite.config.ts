@@ -8,7 +8,7 @@ const config = defineConfig({
   resolve: { tsconfigPaths: true },
   plugins: [
     tailwindcss(),
-    netlify({ dev: { database: { enabled: false } } }),
+    netlify({ dev: { database: { enabled: false }, edgeFunctions: { enabled: false } } }),
     tanstackStart(),
     viteReact(),
   ],
